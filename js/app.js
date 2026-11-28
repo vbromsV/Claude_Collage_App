@@ -1,7 +1,8 @@
 import { loadGifLibs, GifFramePlayer, decodeGifFirstFrame } from './gif.js';
 import * as store from './store.js';
+import { looksLikeHeic, decodeHeicToCanvas } from './heic.js';
 
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.0';
 
 /* ============================================================
    Constants
@@ -23,8 +24,8 @@ const RATIOS = [
 ];
 const FONT_SIZES = [16, 24, 32, 40, 48, 64, 80, 120, 160, 200];
 const FONT_STACK = 'system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
-const ACCEPT_EXT = /\.(jpe?g|jfif|png|webp|gif|avif|bmp)$/i;
-const NON_IMAGE_EXT = /\.(mp4|mov|m4v|3gp|webm|mkv|avi|pdf|txt|zip|heic|heif|dng|raw)$/i;
+const ACCEPT_EXT = /\.(jpe?g|jfif|png|webp|gif|avif|bmp|heic|heif)$/i;
+const NON_IMAGE_EXT = /\.(mp4|mov|m4v|3gp|webm|mkv|avi|pdf|txt|zip|dng|raw)$/i;
 
 const MSG = {
   unsupported: 'Unsupported file type.',
@@ -119,7 +120,6 @@ function isSupportedFile(file) {
   const name = file.name || '';
   if (ACCEPT_EXT.test(name)) return true;
   if (NON_IMAGE_EXT.test(name)) return false;
-  if (/^image\/(heic|heif)/.test(t)) return false; // not decodable in Chrome
   if (t.startsWith('image/')) return true;
   return t === '' || t === 'application/octet-stream'; // unknown: try to decode it
 }
@@ -175,6 +175,16 @@ function loadHtmlImage(file) {
 
 // Decodes a picture and returns a drawable source plus a function that frees its memory.
 async function decodeToSource(file) {
+  const heic = await looksLikeHeic(file);
+  if (heic) {
+    // Use the browser if it can (Safari), otherwise the bundled HEIC decoder.
+    try {
+      const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      return { source: bmp, w: bmp.width, h: bmp.height, release: () => bmp.close() };
+    } catch { /* not supported natively */ }
+    const canvas = await decodeHeicToCanvas(file);
+    return { source: canvas, w: canvas.width, h: canvas.height, release: () => { canvas.width = 0; canvas.height = 0; } };
+  }
   if (window.createImageBitmap) {
     try {
       const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
