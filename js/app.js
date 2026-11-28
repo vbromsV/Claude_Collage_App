@@ -1,6 +1,7 @@
 import { loadGifLibs, GifFramePlayer, decodeGifFirstFrame } from './gif.js';
+import * as store from './store.js';
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 
 /* ============================================================
    Constants
@@ -9,6 +10,7 @@ const BASE = 1080;                 // logical long side of the composition
 const JPEG_LONG = 2048;            // exported JPEG long side (px)
 const GIF_LONG = 720;              // exported GIF long side (px)
 const PREVIEW_MAX = 2560;          // max long side of decoded images kept in memory
+const COLLECTION_MAX = 2048;       // collection images are stored at most this size
 const ZOOM_MIN = 0.5, ZOOM_MAX = 5;
 const MIN_SLOT = 0.12;             // smallest slot as fraction of the collage
 const DIVIDER_HIT_PX = 22;         // touch radius for dividers, in screen px
@@ -171,6 +173,32 @@ function loadHtmlImage(file) {
   });
 }
 
+// Decodes a picture and returns a drawable source plus a function that frees its memory.
+async function decodeToSource(file) {
+  if (window.createImageBitmap) {
+    try {
+      const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      return { source: bmp, w: bmp.width, h: bmp.height, release: () => bmp.close() };
+    } catch (err) {
+      console.warn('createImageBitmap failed, trying <img>', err);
+    }
+  }
+  const { img, url } = await loadHtmlImage(file);
+  return {
+    source: img, w: img.naturalWidth, h: img.naturalHeight,
+    release: () => { URL.revokeObjectURL(url); img.src = ''; },
+  };
+}
+
+function releaseImg(img) {
+  if (img && img.preview) { img.preview.width = 0; img.preview.height = 0; }
+}
+
+function setSlotImg(slot, img) {
+  if (slot.img && slot.img !== img && !state.slots.some((o) => o !== slot && o.img === slot.img)) releaseImg(slot.img);
+  slot.img = img;
+}
+
 async function loadImageFile(file) {
   if (!isSupportedFile(file)) throw new UnsupportedError('type');
   if (isGifFile(file)) {
@@ -197,17 +225,44 @@ async function loadImageFile(file) {
       return out;
     }
   }
-  const { img, url } = await loadHtmlImage(file);
+  const dec = await decodeToSource(file);
   try {
-    if (!img.naturalWidth || !img.naturalHeight) throw new UnsupportedError('empty');
+    if (!dec.w || !dec.h) throw new UnsupportedError('empty');
     return {
       name: file.name, isGif: false, gifBuffer: null,
-      natW: img.naturalWidth, natH: img.naturalHeight,
-      preview: downscaleToCanvas(img, img.naturalWidth, img.naturalHeight),
+      natW: dec.w, natH: dec.h,
+      preview: downscaleToCanvas(dec.source, dec.w, dec.h),
       tf: newTransform(),
     };
   } finally {
-    URL.revokeObjectURL(url);
+    dec.release();
+  }
+}
+
+/** Prepares a picked file for storage in a collection (downscaled JPEG, or the original GIF). */
+async function prepareForCollection(file) {
+  if (isGifFile(file)) {
+    const buf = await file.arrayBuffer();
+    return new Blob([buf], { type: 'image/gif' });
+  }
+  const dec = await decodeToSource(file);
+  try {
+    if (!dec.w || !dec.h) throw new UnsupportedError('empty');
+    const s = Math.min(1, COLLECTION_MAX / Math.max(dec.w, dec.h));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(dec.w * s));
+    c.height = Math.max(1, Math.round(dec.h * s));
+    const ctx = c.getContext('2d');
+    if (!ctx) throw new Error('no canvas');
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(dec.source, 0, 0, c.width, c.height);
+    const blob = await canvasToBlob(c, 'image/jpeg', 0.9);
+    c.width = c.height = 0;
+    return blob;
+  } finally {
+    dec.release();
   }
 }
 
@@ -724,7 +779,7 @@ async function setSlotImageFromFile(index, file) {
     const img = await loadImageFile(file);
     const slot = state.slots[index];
     if (!slot) return false;
-    slot.img = img;
+    setSlotImg(slot, img);
     state.sel = { type: 'slot', index };
     state.lastSlot = index;
     syncUI();
@@ -794,14 +849,17 @@ async function setSlotCount(n, { silent = false } = {}) {
         ],
       });
       if (choice === 'cancel' || choice == null) { syncUI(); return; }
-      if (choice === 'left') { middle.img.tf = newTransform(); left.img = middle.img; }
-      if (choice === 'right') { middle.img.tf = newTransform(); right.img = middle.img; }
+      if (choice === 'left') { middle.img.tf = newTransform(); setSlotImg(left, middle.img); }
+      if (choice === 'right') { middle.img.tf = newTransform(); setSlotImg(right, middle.img); }
     }
-    state.slots.splice(1, 1);
+    const removed = state.slots.splice(1, 1)[0];
+    if (removed.img && !state.slots.some((o) => o.img === removed.img)) releaseImg(removed.img);
+    store.deleteItems(removed.collection.map((e) => e.id));
     state.dividers = evenDividers(2);
     if (state.sel.type === 'slot') state.sel.index = Math.max(0, state.sel.index - (state.sel.index >= 1 ? 1 : 0));
   }
   state.lastSlot = clamp(state.lastSlot, 0, state.slots.length - 1);
+  saveCollections();
   syncUI();
   layoutStage();
 }
@@ -898,36 +956,32 @@ async function randomizeSlot(index, { quiet = false } = {}) {
     if (!quiet) toast(MSG.collectionEmpty, true);
     return false;
   }
-  // Files that can't be opened are removed from the collection and the next one is tried.
-  const failed = [];
-  let result = false;
-  while (slot.collection.length && failed.length < 20) {
+  // Collection images are stored inside the app. If one can't be opened it is skipped
+  // (never removed), and the next one is tried.
+  let failures = 0;
+  const maxTries = Math.min(5, slot.collection.length);
+  while (failures < maxTries) {
     if (!slot.bag.length) refillBag(slot);
     const pick = slot.bag.pop();
-    const file = slot.collection[pick];
+    const entry = slot.collection[pick];
     try {
+      const item = await store.getItem(entry.id);
+      if (!item || !item.blob) throw new Error('missing');
+      const file = new File([item.blob], entry.name || 'image', { type: item.blob.type || 'image/jpeg' });
       const img = await loadImageFile(file);
-      if (state.slots[index] !== slot) return false; // layout changed meanwhile
-      slot.img = img;
+      if (state.slots[index] !== slot) { releaseImg(img); return false; } // layout changed meanwhile
+      setSlotImg(slot, img);
       slot.lastPick = pick;
-      result = true;
-      break;
+      return true;
     } catch (err) {
-      console.warn('randomize failed for', file && file.name, err);
-      failed.push(file);
-      slot.collection.splice(pick, 1);
-      slot.bag = slot.bag.map((i) => (i > pick ? i - 1 : i));
-      if (slot.lastPick > pick) slot.lastPick--;
-      else if (slot.lastPick === pick) slot.lastPick = -1;
+      console.warn('randomize failed for', entry && entry.name, err);
+      failures++;
     }
   }
-  if (failed.length) {
-    const label = slotLabels()[index];
-    toast(`${label}: skipped ${failed.length} image${failed.length === 1 ? '' : 's'} that could not be opened (${summarizeRejected(failed)}).`, true);
-  } else if (!result && !quiet) {
-    toast(MSG.collectionEmpty, true);
+  if (!quiet || failures) {
+    toast(`${slotLabels()[index]}: could not open images from the collection. Try selecting them again.`, true);
   }
-  return result;
+  return false;
 }
 
 async function randomizeAll() {
@@ -939,21 +993,97 @@ async function randomizeAll() {
   if (results.some(Boolean)) toast('Randomized');
 }
 
+let entryCounter = 0;
+const newEntryId = () => `${Date.now().toString(36)}-${(entryCounter++).toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+
+function saveCollections() {
+  const data = state.slots.map((sl) => sl.collection);
+  store.setMeta('collections', data);
+}
+
+async function importCollection(index, files) {
+  const slot = state.slots[index];
+  if (!slot) return;
+  const label = slotLabels()[index];
+  const ok = files.filter(isSupportedFile);
+  const rejected = files.filter((f) => !isSupportedFile(f));
+  if (!ok.length) {
+    toast(rejected.length ? `${MSG.unsupported} Skipped: ${summarizeRejected(rejected)}` : MSG.collectionEmpty, true);
+    return;
+  }
+  store.requestPersistentStorage();
+  progress.show('Importing images…');
+  const entries = [];
+  const failed = [];
+  try {
+    for (let i = 0; i < ok.length; i++) {
+      if (progress.cancelled) break;
+      const f = ok[i];
+      try {
+        const blob = await prepareForCollection(f);
+        const id = newEntryId();
+        await store.putItem({ id, name: f.name, blob });
+        entries.push({ id, name: f.name });
+      } catch (err) {
+        console.warn('import failed for', f.name, err);
+        failed.push(f);
+      }
+      progress.update((i + 1) / ok.length, `Image ${i + 1} of ${ok.length}`);
+      if (i % 4 === 3) await sleep(0);
+    }
+  } finally {
+    progress.hide();
+  }
+  if (progress.cancelled) {
+    store.deleteItems(entries.map((e) => e.id));
+    toast('Import cancelled');
+    return;
+  }
+  if (state.slots[index] !== slot) { store.deleteItems(entries.map((e) => e.id)); return; }
+  const oldIds = slot.collection.map((e) => e.id);
+  slot.collection = entries;
+  slot.bag = [];
+  slot.lastPick = -1;
+  store.deleteItems(oldIds);
+  saveCollections();
+  const skipped = rejected.concat(failed);
+  if (!entries.length) toast(MSG.collectionEmpty, true);
+  else if (skipped.length) toast(`${label}: ${entries.length} images added. Skipped ${skipped.length}: ${summarizeRejected(skipped)}`, true);
+  else toast(`${label}: ${entries.length} images added`);
+  syncUI();
+}
+
+function clearCollection(index) {
+  const slot = state.slots[index];
+  if (!slot) return;
+  store.deleteItems(slot.collection.map((e) => e.id));
+  slot.collection = [];
+  slot.bag = [];
+  slot.lastPick = -1;
+  saveCollections();
+  syncUI();
+}
+
+async function restoreCollections() {
+  const saved = await store.getMeta('collections');
+  if (!Array.isArray(saved) || !saved.some((c) => Array.isArray(c) && c.length)) return;
+  const valid = (c) => (Array.isArray(c) ? c.filter((e) => e && typeof e.id === 'string') : []);
+  let lists = saved.map(valid);
+  if (lists.length === 3 && state.slots.length === 2) {
+    if (lists[1].length) await setSlotCount(3, { silent: true });
+    else lists = [lists[0], lists[2]];
+  }
+  if (lists.length === 2 && state.slots.length === 3) lists = [lists[0], [], lists[1]];
+  state.slots.forEach((sl, i) => { sl.collection = lists[i] || []; sl.bag = []; sl.lastPick = -1; });
+  saveCollections();
+  syncUI();
+  store.pruneItems(state.slots.flatMap((sl) => sl.collection.map((e) => e.id)));
+}
+
 $('fileCollection').addEventListener('change', (e) => {
   const files = [...(e.target.files || [])];
   if (!files.length) return;
-  const ok = files.filter(isSupportedFile);
-  const rejected = files.filter((f) => !isSupportedFile(f));
-  const slot = state.slots[collectionTarget];
-  if (!slot) return;
-  slot.collection = ok;
-  slot.bag = [];
-  slot.lastPick = -1;
-  const label = slotLabels()[collectionTarget];
-  if (!ok.length) toast(MSG.collectionEmpty, true);
-  else if (rejected.length) toast(`${label}: ${ok.length} images added. ${MSG.unsupported} Skipped: ${summarizeRejected(rejected)}`, true);
-  else toast(`${label}: ${ok.length} images added`);
-  syncUI();
+  importCollection(collectionTarget, files);
 });
 
 /* ============================================================
@@ -997,8 +1127,9 @@ async function exportJpeg() {
 
 const progress = {
   cancelled: false,
-  show() {
+  show(title = 'Creating GIF…') {
     this.cancelled = false;
+    $('progressTitle').textContent = title;
     $('progressFill').style.width = '0%';
     $('progressText').textContent = 'Preparing…';
     $('progress').hidden = false;
@@ -1543,7 +1674,17 @@ function syncCollections() {
       <div class="row">
         <button class="btn" data-act="pick">Select images for ${labels[i]}</button>
         <button class="btn" data-act="rand"${n ? '' : ' disabled'}>Randomize ${labels[i]}</button>
-      </div>`;
+      </div>
+      ${n ? '<button class="btn danger wide" data-act="clear">Clear collection</button>' : ''}`;
+    const clearBtn = div.querySelector('[data-act="clear"]');
+    if (clearBtn) clearBtn.addEventListener('click', async () => {
+      const res = await showDialog({
+        title: 'Clear collection?',
+        body: `<p>Remove all ${n} images from the ${labels[i].toLowerCase()} collection? Your photos on the phone are not affected.</p>`,
+        buttons: [{ label: 'Cancel', value: 'cancel' }, { label: 'Clear', value: 'ok', danger: true }],
+      });
+      if (res === 'ok') clearCollection(i);
+    });
     div.querySelector('[data-act="pick"]').addEventListener('click', () => {
       collectionTarget = i;
       const input = $('fileCollection');
@@ -1717,6 +1858,7 @@ $('appVersion').textContent = APP_VERSION;
 $('rotateGestureToggle').checked = state.rotateGesture;
 syncUI();
 layoutStage();
+restoreCollections().catch((err) => console.warn('restore collections failed', err));
 // Warm up the GIF libraries so they are cached for offline use.
 loadGifLibs().catch(() => {});
 
