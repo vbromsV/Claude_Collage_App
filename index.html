@@ -33,7 +33,13 @@
       <canvas id="stage" aria-label="Collage preview"></canvas>
     </main>
 
-    <div class="randbar" id="randBar" hidden></div>
+    <div class="randbar" id="randBar">
+      <button class="btn bar-btn flip-btn" id="btnFlipBar" aria-label="Flip image">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 21h2v-2h-2v2zm4-12h2V7h-2v2zM3 5v14c0 1.1.9 2 2 2h4v-2H5V5h4V3H5c-1.1 0-2 .9-2 2zm16-2v2h2c0-1.1-.9-2-2-2zm-8 20h2V1h-2v22zm8-6h2v-2h-2v2zM15 5h2V3h-2v2zm4 8h2v-2h-2v2zm0 8c1.1 0 2-.9 2-2h-2v2z"/></svg>
+        <span>Flip</span>
+      </button>
+      <div class="rand-btns" id="randBtns" hidden></div>
+    </div>
 
     <section class="sheet collapsed" id="sheet" aria-label="Controls">
       <div class="sheet-handle" id="sheetHandle" role="button" tabindex="0" aria-label="Show or hide controls">
@@ -185,7 +191,7 @@
               <li><b>Drag a divider line</b> to resize the slots.</li>
               <li><b>Double-tap</b> text to edit it.</li>
               <li><b>Tap an empty slot</b> to pick an image for it.</li>
-              <li><b>Shuffle buttons</b> below the collage randomize a slot (Left, Middle, Right…) or all slots from their collections, without opening the menu.</li>
+              <li><b>Flip</b> and the <b>shuffle buttons</b> below the collage work without opening the menu. Flip mirrors the selected image. Shuffle randomizes a slot (Left, Middle, Right…) or all slots from their collections, without opening the menu.</li>
             </ul>
 
             <h3>GIFs</h3>

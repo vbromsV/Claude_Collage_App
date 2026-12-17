@@ -2,7 +2,7 @@ import { loadGifLibs, GifFramePlayer, decodeGifFirstFrame } from './gif.js';
 import * as store from './store.js';
 import { looksLikeHeic, decodeHeicToCanvas } from './heic.js';
 
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.8.0';
 
 /* ============================================================
    Constants
@@ -1591,6 +1591,7 @@ $('btnFlip').addEventListener('click', () => {
   requestRender();
 });
 $('btnResetSlot').addEventListener('click', () => resetSlot(selectedSlotIndex()));
+$('btnFlipBar').addEventListener('click', () => $('btnFlip').click());
 $('rotSlider').addEventListener('input', (e) => {
   const s = state.slots[selectedSlotIndex()];
   if (!s || !s.img) return;
@@ -1847,7 +1848,7 @@ async function runTopRandom(btn, fn) {
 }
 
 function syncTopRandom() {
-  const box = $('randBar');
+  const box = $('randBtns');
   box.innerHTML = '';
   const labels = slotLabels();
   const withColl = state.slots.map((s, i) => (s.collection.length ? i : -1)).filter((i) => i >= 0);
@@ -1894,6 +1895,8 @@ function syncUI() {
   $('btnChangeImage').textContent = hasImg ? 'Change Image' : 'Add Image';
   $('btnFlip').disabled = !hasImg;
   $('btnFlip').classList.toggle('on', hasImg && slot.img.tf.flip);
+  $('btnFlipBar').disabled = !hasImg;
+  $('btnFlipBar').classList.toggle('on', hasImg && slot.img.tf.flip);
   $('btnResetSlot').disabled = !hasImg;
   $('rotSlider').disabled = !hasImg;
   syncRotation();

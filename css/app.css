@@ -52,12 +52,24 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .randbar {
   flex: none;
   display: flex;
+  justify-content: center;
   gap: 8px;
-  padding: 8px 12px;
+  padding: 6px 12px;
   background: #0e0e10;
 }
-.rand-btn { flex: 1 1 0; min-height: 48px; padding: 0 6px; min-width: 0; }
-.rand-btn svg { width: 20px; height: 20px; }
+.rand-btns { display: flex; gap: 8px; flex: 1 1 auto; min-width: 0; }
+.bar-btn, .rand-btn {
+  flex-direction: column;
+  gap: 2px;
+  min-height: 52px;
+  padding: 0 4px;
+  min-width: 0;
+  font-size: 12px;
+}
+.randbar .flip-btn { flex: 0 0 80px; }
+.rand-btns .rand-btn { flex: 1 1 0; }
+.bar-btn svg, .rand-btn svg { width: 22px; height: 22px; }
+.bar-btn span, .rand-btn span { font-size: 12px; line-height: 1.1; font-weight: 700; }
 .rand-btn.all { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .rand-btn.busy svg { animation: spin .6s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
