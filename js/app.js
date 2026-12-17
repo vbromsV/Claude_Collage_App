@@ -2,7 +2,7 @@ import { loadGifLibs, GifFramePlayer, decodeGifFirstFrame } from './gif.js';
 import * as store from './store.js';
 import { looksLikeHeic, decodeHeicToCanvas } from './heic.js';
 
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.9.0';
 
 /* ============================================================
    Constants
@@ -301,12 +301,47 @@ function sniffImageType(head) {
   return '';
 }
 
-/** Copies the original file bytes untouched. Nothing is decoded, so it cannot run out of picture memory. */
-async function readOriginal(file) {
-  const data = await withTimeout(file.arrayBuffer(), 30000, 'timed out while reading the file');
-  const type = sniffImageType(new Uint8Array(data, 0, Math.min(16, data.byteLength)));
-  if (!type) throw new UnsupportedError('the file does not look like a picture');
-  return { data, type };
+function readWithFileReader(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(r.error || new Error('FileReader failed'));
+    r.readAsArrayBuffer(file);
+  });
+}
+
+async function readInChunks(file) {
+  const out = new Uint8Array(file.size);
+  const CHUNK = 1024 * 1024;
+  for (let o = 0; o < file.size; o += CHUNK) {
+    const part = await file.slice(o, Math.min(file.size, o + CHUNK)).arrayBuffer();
+    out.set(new Uint8Array(part), o);
+  }
+  return out.buffer;
+}
+
+const readStats = { rescued: 0 };
+
+/**
+ * Reads a picked file's bytes. Android sometimes refuses single reads ("NotReadableError"),
+ * so a failed read is tried again with other reading methods before giving up.
+ */
+async function readFileBytes(file, rounds = 3, pause = 150) {
+  const methods = [() => file.arrayBuffer(), () => readWithFileReader(file), () => readInChunks(file)];
+  let lastErr;
+  for (let round = 0; round < rounds; round++) {
+    for (let m = 0; m < methods.length; m++) {
+      try {
+        const data = await withTimeout(methods[m](), 30000, 'timed out while reading the file');
+        if (round > 0 || m > 0) readStats.rescued++;
+        return data;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    if (round < rounds - 1) await sleep(pause * (round + 1));
+  }
+  throw lastErr;
 }
 
 /** Prepares a picked file for storage in a collection (downscaled JPEG, or the original GIF). */
@@ -1082,16 +1117,27 @@ function saveCollections() {
   store.setMeta('collections', data);
 }
 
-async function importCollection(index, files) {
+async function importCollection(index, files, merge = false) {
   const slot = state.slots[index];
   if (!slot) return;
   const label = slotLabels()[index];
-  const ok = files.filter(isSupportedFile);
-  const rejected = files.filter((f) => !isSupportedFile(f));
+  // In merge mode (used to add the images that were missed), files that are already in the
+  // collection are skipped, so you can simply select the same images again.
+  let candidates = files;
+  let already = 0;
+  if (merge) {
+    const have = new Set(slot.collection.map((e) => `${e.name}|${e.src ?? e.size}`));
+    candidates = files.filter((f) => !have.has(`${f.name}|${f.size}`));
+    already = files.length - candidates.length;
+  }
+  const ok = candidates.filter(isSupportedFile);
+  const rejected = candidates.filter((f) => !isSupportedFile(f));
   if (!ok.length) {
-    toast(rejected.length ? `${MSG.unsupported} Skipped: ${summarizeRejected(rejected)}` : MSG.collectionEmpty, true);
+    if (merge && already && !rejected.length) toast(`Nothing new to add: all ${already} images are already in ${label}.`);
+    else toast(rejected.length ? `${MSG.unsupported} Skipped: ${summarizeRejected(rejected)}` : MSG.collectionEmpty, true);
     return;
   }
+  readStats.rescued = 0;
   store.requestPersistentStorage();
   progress.show('Importing images…');
   const entries = [];
@@ -1107,13 +1153,21 @@ async function importCollection(index, files) {
       if (quota && need > (quota - (usage || 0)) * 0.7) keepOriginals = false;
     }
   } catch { /* estimate unavailable: keep originals */ }
+  let unreadable = 0; // files that could not be read (as opposed to not being pictures)
+  let readRounds = 3;
+  let readPause = 150;
   const importOne = async (f) => {
-    const heic = await looksLikeHeic(f);
+    const data = await readFileBytes(f, readRounds, readPause); // read once, as robustly as possible
+    const type = sniffImageType(new Uint8Array(data, 0, Math.min(16, data.byteLength)));
+    if (!type) throw new UnsupportedError('the file does not look like a picture');
+    let prepared = { data, type };
     // HEIC is converted once here (it is slow to decode); everything else is copied untouched.
-    const prepared = keepOriginals && !heic ? await readOriginal(f) : await prepareForCollection(f);
+    if (!keepOriginals || type === 'image/heic') {
+      prepared = await prepareForCollection(new File([data], f.name, { type }));
+    }
     const id = newEntryId();
     await store.putItem({ id, name: f.name, type: prepared.type, data: prepared.data });
-    return { id, name: f.name, size: prepared.data.byteLength };
+    return { id, name: f.name, size: prepared.data.byteLength, src: f.size };
   };
   try {
     for (let i = 0; i < ok.length; i++) {
@@ -1133,6 +1187,8 @@ async function importCollection(index, files) {
       const retry = failed;
       failed = [];
       progress.update(0, `Retrying ${retry.length} images…`);
+      readRounds = 2;
+      readPause = 400;
       await sleep(1500);
       for (let i = 0; i < retry.length; i++) {
         if (progress.cancelled) break;
@@ -1142,6 +1198,7 @@ async function importCollection(index, files) {
         } catch (err) {
           console.warn('retry failed for', f.name, err);
           failed.push(f);
+          if (!(err instanceof UnsupportedError)) unreadable++;
           const r = errorReason(err);
           reasons.set(r, (reasons.get(r) || 0) + 1);
         }
@@ -1158,20 +1215,26 @@ async function importCollection(index, files) {
     return;
   }
   if (state.slots[index] !== slot) { store.deleteItems(entries.map((e) => e.id)); return; }
-  const oldIds = slot.collection.map((e) => e.id);
-  slot.collection = entries;
+  if (merge) {
+    slot.collection = slot.collection.concat(entries);
+  } else {
+    const oldIds = slot.collection.map((e) => e.id);
+    slot.collection = entries;
+    store.deleteItems(oldIds);
+  }
   slot.bag = [];
   slot.lastPick = -1;
-  store.deleteItems(oldIds);
   saveCollections();
   syncUI();
   const note = keepOriginals ? '' : ' (reduced to save space)';
+  const total = merge ? ` (${slot.collection.length} in total)` : '';
   if (!failed.length && !rejected.length) {
-    toast(`${label}: ${entries.length} images added${note}`);
+    toast(`${label}: ${entries.length} images added${total}${note}`);
     return;
   }
   const esc = (t) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
-  const lines = [`<p><b>${entries.length}</b> of ${files.length} images were added to ${label}${note}.</p>`];
+  const lines = [`<p><b>${entries.length}</b> of ${candidates.length} images were added to ${label}${total}${note}.</p>`];
+  if (readStats.rescued) lines.push(`<p>${readStats.rescued} images needed a second attempt to be read.</p>`);
   if (!keepOriginals) lines.push('<p>The phone had too little free space for the original files, so smaller copies were saved.</p>');
   if (rejected.length) lines.push(`<p>Not image files: ${esc(summarizeRejected(rejected))}</p>`);
   if (failed.length) {
@@ -1179,7 +1242,12 @@ async function importCollection(index, files) {
     lines.push('<p>Reason:</p><ul>' + [...reasons].slice(0, 3).map(([r, n]) => `<li>${esc(r)} (×${n})</li>`).join('') + '</ul>');
     lines.push(`<p>Example: ${esc(failed.slice(0, 3).map((f) => `${f.name} (${f.type || 'no type'}, ${(f.size / 1e6).toFixed(1)} MB)`).join(', '))}</p>`);
   }
-  showDialog({ title: 'Some images were skipped', body: lines.join(''), buttons: [{ label: 'OK', value: 'ok', primary: true }] });
+  const buttons = [{ label: 'OK', value: 'ok', primary: !unreadable }];
+  if (unreadable) {
+    lines.push('<p>Tap <b>Add missing</b>, then select the same images again. Images that are already in the collection are skipped.</p>');
+    buttons.push({ label: 'Add missing', value: 'retry', primary: true, onClick: () => openCollectionPicker(index, true) });
+  }
+  showDialog({ title: 'Some images were skipped', body: lines.join(''), buttons });
 }
 
 function clearCollection(index) {
@@ -1209,10 +1277,20 @@ async function restoreCollections() {
   store.pruneItems(state.slots.flatMap((sl) => sl.collection.map((e) => e.id)));
 }
 
+let collectionMerge = false;
+
+function openCollectionPicker(index, merge) {
+  collectionTarget = index;
+  collectionMerge = merge;
+  const input = $('fileCollection');
+  input.value = '';
+  input.click();
+}
+
 $('fileCollection').addEventListener('change', (e) => {
   const files = [...(e.target.files || [])];
   if (!files.length) return;
-  importCollection(collectionTarget, files);
+  importCollection(collectionTarget, files, collectionMerge);
 });
 
 /* ============================================================
@@ -1816,12 +1894,7 @@ function syncCollections() {
       });
       if (res === 'ok') clearCollection(i);
     });
-    div.querySelector('[data-act="pick"]').addEventListener('click', () => {
-      collectionTarget = i;
-      const input = $('fileCollection');
-      input.value = '';
-      input.click();
-    });
+    div.querySelector('[data-act="pick"]').addEventListener('click', () => openCollectionPicker(i, false));
     div.querySelector('[data-act="rand"]').addEventListener('click', async () => {
       const ok = await randomizeSlot(i);
       if (ok) { state.sel = { type: 'slot', index: i }; state.lastSlot = i; }
