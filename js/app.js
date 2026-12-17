@@ -2,7 +2,7 @@ import { loadGifLibs, GifFramePlayer, decodeGifFirstFrame } from './gif.js';
 import * as store from './store.js';
 import { looksLikeHeic, decodeHeicToCanvas } from './heic.js';
 
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.6.0';
 
 /* ============================================================
    Constants
@@ -168,13 +168,26 @@ function loadHtmlImage(file) {
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => { resolve({ img, url }); };
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new UnsupportedError('decode')); };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new UnsupportedError('the image could not be decoded')); };
     img.src = url;
   });
 }
 
 // Decodes a picture and returns a drawable source plus a function that frees its memory.
-async function decodeToSource(file) {
+// Reads only the picture's size (orientation applied), without a full decode.
+function readImageSize(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => { const r = [img.naturalWidth, img.naturalHeight]; URL.revokeObjectURL(url); img.src = ''; resolve(r); };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new UnsupportedError('the image could not be decoded')); };
+    img.src = url;
+  });
+}
+
+// maxSide: decode directly at a smaller size (much less memory for big photos).
+// The returned w/h are always the picture's full size; source may be smaller.
+async function decodeToSource(file, maxSide = 0) {
   const heic = await looksLikeHeic(file);
   if (heic) {
     // Use the browser if it can (Safari), otherwise the bundled HEIC decoder.
@@ -186,6 +199,23 @@ async function decodeToSource(file) {
     return { source: canvas, w: canvas.width, h: canvas.height, release: () => { canvas.width = 0; canvas.height = 0; } };
   }
   if (window.createImageBitmap) {
+    if (maxSide) {
+      try {
+        const [w, h] = await readImageSize(file);
+        const s = Math.min(1, maxSide / Math.max(w, h));
+        if (w && h && s < 1) {
+          const bmp = await createImageBitmap(file, {
+            imageOrientation: 'from-image',
+            resizeWidth: Math.max(1, Math.round(w * s)),
+            resizeHeight: Math.max(1, Math.round(h * s)),
+            resizeQuality: 'high',
+          });
+          return { source: bmp, w, h, release: () => bmp.close() };
+        }
+      } catch (err) {
+        console.warn('scaled decode failed, trying full decode', err);
+      }
+    }
     try {
       const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
       return { source: bmp, w: bmp.width, h: bmp.height, release: () => bmp.close() };
@@ -210,7 +240,7 @@ function setSlotImg(slot, img) {
 }
 
 async function loadImageFile(file) {
-  if (!isSupportedFile(file)) throw new UnsupportedError('type');
+  if (!isSupportedFile(file)) throw new UnsupportedError('not an image type the app knows');
   if (isGifFile(file)) {
     const buffer = await file.arrayBuffer();
     try {
@@ -235,9 +265,9 @@ async function loadImageFile(file) {
       return out;
     }
   }
-  const dec = await decodeToSource(file);
+  const dec = await decodeToSource(file, PREVIEW_MAX);
   try {
-    if (!dec.w || !dec.h) throw new UnsupportedError('empty');
+    if (!dec.w || !dec.h) throw new UnsupportedError('the image is empty');
     return {
       name: file.name, isGif: false, gifBuffer: null,
       natW: dec.w, natH: dec.h,
@@ -252,12 +282,11 @@ async function loadImageFile(file) {
 /** Prepares a picked file for storage in a collection (downscaled JPEG, or the original GIF). */
 async function prepareForCollection(file) {
   if (isGifFile(file)) {
-    const buf = await file.arrayBuffer();
-    return new Blob([buf], { type: 'image/gif' });
+    return { data: await file.arrayBuffer(), type: 'image/gif' };
   }
-  const dec = await decodeToSource(file);
+  const dec = await decodeToSource(file, COLLECTION_MAX);
   try {
-    if (!dec.w || !dec.h) throw new UnsupportedError('empty');
+    if (!dec.w || !dec.h) throw new UnsupportedError('the image is empty');
     const s = Math.min(1, COLLECTION_MAX / Math.max(dec.w, dec.h));
     const c = document.createElement('canvas');
     c.width = Math.max(1, Math.round(dec.w * s));
@@ -268,12 +297,23 @@ async function prepareForCollection(file) {
     ctx.fillRect(0, 0, c.width, c.height);
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(dec.source, 0, 0, c.width, c.height);
-    const blob = await canvasToBlob(c, 'image/jpeg', 0.9);
+    let blob = await canvasToBlob(c, 'image/jpeg', 0.9);
     c.width = c.height = 0;
-    return blob;
+    // Keep raw bytes rather than a Blob: on Android, many Blobs in a row can
+    // exhaust Chrome's blob memory before they are cleaned up.
+    const data = await blob.arrayBuffer();
+    blob = null;
+    return { data, type: 'image/jpeg' };
   } finally {
     dec.release();
   }
+}
+
+function errorReason(err) {
+  if (!err) return 'unknown error';
+  const name = err.name && err.name !== 'Error' ? err.name : '';
+  const msg = err.message || String(err);
+  return (name ? name + ': ' : '') + msg;
 }
 
 /* ============================================================
@@ -976,8 +1016,9 @@ async function randomizeSlot(index, { quiet = false } = {}) {
     const entry = slot.collection[pick];
     try {
       const item = await store.getItem(entry.id);
-      if (!item || !item.blob) throw new Error('missing');
-      const file = new File([item.blob], entry.name || 'image', { type: item.blob.type || 'image/jpeg' });
+      if (!item || (!item.blob && !item.data)) throw new Error('missing');
+      const type = item.type || (item.blob && item.blob.type) || 'image/jpeg';
+      const file = new File([item.data || item.blob], entry.name || 'image', { type });
       const img = await loadImageFile(file);
       if (state.slots[index] !== slot) { releaseImg(img); return false; } // layout changed meanwhile
       setSlotImg(slot, img);
@@ -1024,22 +1065,47 @@ async function importCollection(index, files) {
   store.requestPersistentStorage();
   progress.show('Importing images…');
   const entries = [];
-  const failed = [];
+  let failed = [];
+  const reasons = new Map();
+  const importOne = async (f) => {
+    const prepared = await prepareForCollection(f);
+    const id = newEntryId();
+    await store.putItem({ id, name: f.name, type: prepared.type, data: prepared.data });
+    return { id, name: f.name };
+  };
   try {
     for (let i = 0; i < ok.length; i++) {
       if (progress.cancelled) break;
       const f = ok[i];
       try {
-        const blob = await prepareForCollection(f);
-        const id = newEntryId();
-        await store.putItem({ id, name: f.name, blob });
-        entries.push({ id, name: f.name });
+        entries.push(await importOne(f));
       } catch (err) {
         console.warn('import failed for', f.name, err);
         failed.push(f);
       }
       progress.update((i + 1) / ok.length, `Image ${i + 1} of ${ok.length}`);
-      if (i % 4 === 3) await sleep(0);
+      await sleep(i % 10 === 9 ? 60 : 5); // give the phone time to free memory
+    }
+    // Second try for the ones that failed, slower, after a pause.
+    if (failed.length && !progress.cancelled) {
+      const retry = failed;
+      failed = [];
+      progress.update(0, `Retrying ${retry.length} images…`);
+      await sleep(1500);
+      for (let i = 0; i < retry.length; i++) {
+        if (progress.cancelled) break;
+        const f = retry[i];
+        try {
+          entries.push(await importOne(f));
+        } catch (err) {
+          console.warn('retry failed for', f.name, err);
+          failed.push(f);
+          const r = errorReason(err);
+          reasons.set(r, (reasons.get(r) || 0) + 1);
+        }
+        progress.update((i + 1) / retry.length, `Retrying ${i + 1} of ${retry.length}`);
+        await sleep(150);
+      }
     }
   } finally {
     progress.hide();
@@ -1056,11 +1122,20 @@ async function importCollection(index, files) {
   slot.lastPick = -1;
   store.deleteItems(oldIds);
   saveCollections();
-  const skipped = rejected.concat(failed);
-  if (!entries.length) toast(MSG.collectionEmpty, true);
-  else if (skipped.length) toast(`${label}: ${entries.length} images added. Skipped ${skipped.length}: ${summarizeRejected(skipped)}`, true);
-  else toast(`${label}: ${entries.length} images added`);
   syncUI();
+  if (!failed.length && !rejected.length) {
+    toast(`${label}: ${entries.length} images added`);
+    return;
+  }
+  const esc = (t) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  const lines = [`<p><b>${entries.length}</b> of ${files.length} images were added to ${label}.</p>`];
+  if (rejected.length) lines.push(`<p>Not image files: ${esc(summarizeRejected(rejected))}</p>`);
+  if (failed.length) {
+    lines.push(`<p>Could not be read: ${esc(summarizeRejected(failed))}</p>`);
+    lines.push('<p>Reason:</p><ul>' + [...reasons].slice(0, 3).map(([r, n]) => `<li>${esc(r)} (×${n})</li>`).join('') + '</ul>');
+    lines.push(`<p>Example: ${esc(failed.slice(0, 3).map((f) => `${f.name} (${f.type || 'no type'}, ${(f.size / 1e6).toFixed(1)} MB)`).join(', '))}</p>`);
+  }
+  showDialog({ title: 'Some images were skipped', body: lines.join(''), buttons: [{ label: 'OK', value: 'ok', primary: true }] });
 }
 
 function clearCollection(index) {
