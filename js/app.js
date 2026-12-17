@@ -2,7 +2,7 @@ import { loadGifLibs, GifFramePlayer, decodeGifFirstFrame } from './gif.js';
 import * as store from './store.js';
 import { looksLikeHeic, decodeHeicToCanvas } from './heic.js';
 
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.7.0';
 
 /* ============================================================
    Constants
@@ -277,6 +277,36 @@ async function loadImageFile(file) {
   } finally {
     dec.release();
   }
+}
+
+function withTimeout(promise, ms, message) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+const HEIF_AVIF_BRANDS = ['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'hevm', 'hevs', 'mif1', 'msf1', 'avif', 'avis'];
+
+// Recognises a picture from its first bytes (no decoding, so it costs no memory).
+function sniffImageType(head) {
+  const s = (a, b) => String.fromCharCode(...head.slice(a, b));
+  if (head[0] === 0xff && head[1] === 0xd8) return 'image/jpeg';
+  if (head[0] === 0x89 && s(1, 4) === 'PNG') return 'image/png';
+  if (s(0, 4) === 'GIF8') return 'image/gif';
+  if (s(0, 4) === 'RIFF' && s(8, 12) === 'WEBP') return 'image/webp';
+  if (s(4, 8) === 'ftyp' && HEIF_AVIF_BRANDS.includes(s(8, 12))) return s(8, 12).startsWith('av') ? 'image/avif' : 'image/heic';
+  if (s(0, 2) === 'BM') return 'image/bmp';
+  return '';
+}
+
+/** Copies the original file bytes untouched. Nothing is decoded, so it cannot run out of picture memory. */
+async function readOriginal(file) {
+  const data = await withTimeout(file.arrayBuffer(), 30000, 'timed out while reading the file');
+  const type = sniffImageType(new Uint8Array(data, 0, Math.min(16, data.byteLength)));
+  if (!type) throw new UnsupportedError('the file does not look like a picture');
+  return { data, type };
 }
 
 /** Prepares a picked file for storage in a collection (downscaled JPEG, or the original GIF). */
@@ -1067,11 +1097,23 @@ async function importCollection(index, files) {
   const entries = [];
   let failed = [];
   const reasons = new Map();
+  // Normally the original files are kept as they are. If they would not fit in the
+  // app's storage, fall back to smaller copies (2048 px).
+  let keepOriginals = true;
+  try {
+    if (navigator.storage && navigator.storage.estimate) {
+      const { quota, usage } = await navigator.storage.estimate();
+      const need = ok.reduce((n, f) => n + (f.size || 0), 0);
+      if (quota && need > (quota - (usage || 0)) * 0.7) keepOriginals = false;
+    }
+  } catch { /* estimate unavailable: keep originals */ }
   const importOne = async (f) => {
-    const prepared = await prepareForCollection(f);
+    const heic = await looksLikeHeic(f);
+    // HEIC is converted once here (it is slow to decode); everything else is copied untouched.
+    const prepared = keepOriginals && !heic ? await readOriginal(f) : await prepareForCollection(f);
     const id = newEntryId();
     await store.putItem({ id, name: f.name, type: prepared.type, data: prepared.data });
-    return { id, name: f.name };
+    return { id, name: f.name, size: prepared.data.byteLength };
   };
   try {
     for (let i = 0; i < ok.length; i++) {
@@ -1123,12 +1165,14 @@ async function importCollection(index, files) {
   store.deleteItems(oldIds);
   saveCollections();
   syncUI();
+  const note = keepOriginals ? '' : ' (reduced to save space)';
   if (!failed.length && !rejected.length) {
-    toast(`${label}: ${entries.length} images added`);
+    toast(`${label}: ${entries.length} images added${note}`);
     return;
   }
   const esc = (t) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
-  const lines = [`<p><b>${entries.length}</b> of ${files.length} images were added to ${label}.</p>`];
+  const lines = [`<p><b>${entries.length}</b> of ${files.length} images were added to ${label}${note}.</p>`];
+  if (!keepOriginals) lines.push('<p>The phone had too little free space for the original files, so smaller copies were saved.</p>');
   if (rejected.length) lines.push(`<p>Not image files: ${esc(summarizeRejected(rejected))}</p>`);
   if (failed.length) {
     lines.push(`<p>Could not be read: ${esc(summarizeRejected(failed))}</p>`);
@@ -1752,10 +1796,11 @@ function syncCollections() {
   const labels = slotLabels();
   state.slots.forEach((slot, i) => {
     const n = slot.collection.length;
+    const mb = slot.collection.reduce((a, e) => a + (e.size || 0), 0) / 1e6;
     const div = document.createElement('div');
     div.className = 'coll';
     div.innerHTML = `
-      <div class="coll-head"><b>${labels[i]}</b><span class="coll-status">${n ? `${labels[i]}: ${n} item${n === 1 ? '' : 's'}` : 'No collection'}</span></div>
+      <div class="coll-head"><b>${labels[i]}</b><span class="coll-status">${n ? `${labels[i]}: ${n} item${n === 1 ? '' : 's'}${mb ? ` (${mb.toFixed(0)} MB)` : ''}` : 'No collection'}</span></div>
       <div class="row">
         <button class="btn" data-act="pick">Select images for ${labels[i]}</button>
         <button class="btn" data-act="rand"${n ? '' : ' disabled'}>Randomize ${labels[i]}</button>
