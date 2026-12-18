@@ -38,3 +38,13 @@ När filerna ändras: höj `VERSION` i `sw.js` (t.ex. `collage-v1.0.1`). Telefon
 - `js/gif.js` – läsa/skapa GIF
 - `lib/` – GIF-bibliotek (gifenc, omggif – MIT-licens)
 - `sw.js`, `manifest.webmanifest`, `icons/` – gör appen installerbar och offline
+
+## PC-version (Windows)
+
+Samma app fungerar på datorn: öppna `https://vbromsv.github.io/Claude_Collage_App/` i Chrome eller Edge och välj
+**Installera** (ikonen i adressfältet) så får den en egen ruta och genväg. På bred skärm med mus visas
+inställningarna som en permanent panel till höger. Alla kortkommandon finns under **Help**.
+
+- Dra bilder från Utforskaren till en ruta, eller till ett kollektionskort i fliken *Collections*.
+- Dra en hel **mapp** till ett kollektionskort, eller använd *Link a folder*. Mappen läses direkt från datorn
+  (Chrome/Edge frågar om tillåtelse efter omstart). *Rescan folder* hämtar nya bilder.

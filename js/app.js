@@ -1,8 +1,10 @@
 import { loadGifLibs, GifFramePlayer, decodeGifFirstFrame } from './gif.js';
 import * as store from './store.js';
 import { looksLikeHeic, decodeHeicToCanvas } from './heic.js';
+import * as folders from './folders.js';
+import { initDesktop } from './desktop.js';
 
-const APP_VERSION = '1.9.0';
+const APP_VERSION = '2.0.0';
 
 /* ============================================================
    Constants
@@ -42,7 +44,7 @@ const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
 /* ============================================================
    State
    ============================================================ */
-const newSlot = () => ({ img: null, collection: [], bag: [], lastPick: -1 });
+const newSlot = () => ({ img: null, collection: [], bag: [], lastPick: -1, folder: null });
 const newTransform = () => ({ zoom: 1, px: 0, py: 0, rot: 0, flip: false });
 
 const state = {
@@ -59,7 +61,7 @@ const state = {
   rotateGesture: loadSetting('rotateGesture', true),
 };
 
-const ui = { hoverDivider: -1, dragDivider: -1, tab: 'images' };
+const ui = { hoverDivider: -1, dragDivider: -1, tab: 'images', dropSlot: -1 };
 
 function loadSetting(key, fallback) {
   try {
@@ -510,6 +512,16 @@ function drawComposition(ctx, W, H, opts = {}) {
     }
   });
 
+  // drop target (drag and drop from the file manager)
+  if (ui.dropSlot >= 0 && rects[ui.dropSlot]) {
+    const r = rects[ui.dropSlot];
+    ctx.fillStyle = 'rgba(63,162,255,0.22)';
+    ctx.fillRect(r.x, r.y, r.w, r.h);
+    ctx.lineWidth = 4 * unit;
+    ctx.strokeStyle = getAccent();
+    ctx.strokeRect(r.x + 2 * unit, r.y + 2 * unit, r.w - 4 * unit, r.h - 4 * unit);
+  }
+
   // active slot
   if (state.sel.type === 'slot' && rects[state.sel.index]) {
     const r = rects[state.sel.index];
@@ -683,6 +695,80 @@ function resetSlot(index) {
   requestRender();
 }
 
+function slotCenter(index) {
+  const r = slotRects(pv.W, pv.H)[index];
+  return { x: r.x + r.w / 2, y: r.y + r.h / 2 };
+}
+
+function zoomSlotBy(index, k) {
+  const slot = state.slots[index];
+  if (!slot || !slot.img) return;
+  const c = slotCenter(index);
+  zoomRotateAround(index, c, c, k, 0);
+  requestRender();
+}
+
+function rotateSlotBy(index, deg) {
+  const slot = state.slots[index];
+  if (!slot || !slot.img) return;
+  const c = slotCenter(index);
+  zoomRotateAround(index, c, c, 1, deg * Math.PI / 180);
+  syncRotation();
+  requestRender();
+}
+
+function flipSlot(index) {
+  const s = state.slots[index];
+  if (!s || !s.img) return;
+  s.img.tf.flip = !s.img.tf.flip;
+  syncUI();
+  requestRender();
+}
+
+function removeSlotImage(index) {
+  const slot = state.slots[index];
+  if (!slot || !slot.img) return;
+  setSlotImg(slot, null);
+  syncUI();
+  requestRender();
+}
+
+/** Arrow keys: move the selected image (fraction of the slot) or text (fraction of the collage). */
+function nudgeSelected(dx, dy) {
+  const t = selectedText();
+  if (t) {
+    if (!t.fullWidth) t.x = clamp(t.x + dx * 0.01, 0, 1);
+    t.y = clamp(t.y + dy * 0.01, 0, 1);
+    requestRender();
+    return;
+  }
+  const slot = state.slots[selectedSlotIndex()];
+  if (!slot || !slot.img) return;
+  slot.img.tf.px += dx * 0.01;
+  slot.img.tf.py += dy * 0.01;
+  requestRender();
+}
+
+/** + / - keys and similar: zoom the selected image, or resize the selected text. */
+function resizeSelected(k) {
+  const t = selectedText();
+  if (t) {
+    t.size = Math.round(clamp(t.size * k, 8, 400));
+    syncTextControls();
+    requestRender();
+    return;
+  }
+  zoomSlotBy(selectedSlotIndex(), k);
+}
+
+function duplicateText(id) {
+  const t = state.texts.find((x) => x.id === id);
+  if (!t) return;
+  const copy = { ...t, id: state.nextTextId++, x: clamp(t.x + 0.04, 0, 1), y: clamp(t.y + 0.04, 0, 1) };
+  state.texts.push(copy);
+  selectText(copy.id);
+}
+
 function moveDivider(i, p) {
   const f = state.orientation === 'h' ? p.x / pv.W : p.y / pv.H;
   const lo = (i === 0 ? 0 : state.dividers[i - 1]) + MIN_SLOT;
@@ -760,11 +846,13 @@ stage.addEventListener('pointermove', (e) => {
         ui.hoverDivider = d;
         requestRender();
       }
+      const si = hitSlot(p);
       stage.style.cursor = d >= 0 ? (state.orientation === 'h' ? 'col-resize' : 'row-resize')
-        : (hitText(p) ? 'move' : 'default');
+        : (hitText(p) ? 'move' : (si >= 0 && state.slots[si].img ? 'grab' : (si >= 0 ? 'pointer' : 'default')));
     }
     return;
   }
+  if (e.pointerType === 'mouse' && gesture && (gesture.kind === 'pan' || gesture.kind === 'text')) stage.style.cursor = 'grabbing';
   const prev = pointers.get(e.pointerId);
   pointers.set(e.pointerId, p);
   if (tapInfo && Math.hypot(e.clientX - tapInfo.sx, e.clientY - tapInfo.sy) > TAP_MOVE_PX) tapInfo.moved = true;
@@ -860,10 +948,27 @@ function handleTap(target) {
 stage.addEventListener('wheel', (e) => {
   e.preventDefault();
   const p = toLogical(e);
+  let dy = e.deltaY;
+  if (e.deltaMode === 1) dy *= 33; // lines -> pixels
+  let dx = e.deltaX;
+  if (e.deltaMode === 1) dx *= 33;
+  const amount = Math.abs(dy) >= Math.abs(dx) ? dy : dx;
+  const t = hitText(p);
+  if (t) {
+    if (!(state.sel.type === 'text' && state.sel.id === t.id)) selectText(t.id);
+    t.size = Math.round(clamp(t.size * Math.exp(-amount * 0.0015), 8, 400));
+    syncTextControls();
+    requestRender();
+    return;
+  }
   const si = hitSlot(p);
   if (si < 0) return;
   if (!(state.sel.type === 'slot' && state.sel.index === si)) selectSlot(si);
-  zoomRotateAround(si, p, p, Math.exp(-e.deltaY * 0.0015), 0);
+  if (e.shiftKey) {
+    rotateSlotBy(si, -amount * 0.1);   // Shift + wheel: rotate
+  } else {
+    zoomRotateAround(si, p, p, Math.exp(-amount * 0.0015), 0);
+  }
   requestRender();
 }, { passive: false });
 
@@ -913,8 +1018,9 @@ $('btnAddImages').addEventListener('click', () => {
   input.click();
 });
 
-$('fileAdd').addEventListener('change', async (e) => {
-  let files = [...(e.target.files || [])];
+$('fileAdd').addEventListener('change', (e) => addImages([...(e.target.files || [])]));
+
+async function addImages(files) {
   if (!files.length) return;
   const supported = files.filter(isSupportedFile);
   if (supported.length < files.length) {
@@ -937,7 +1043,19 @@ $('fileAdd').addEventListener('change', async (e) => {
     if (ok && first < 0) first = empty[k];
   }
   if (first >= 0) selectSlot(first);
-});
+}
+
+/** Files dropped from the file manager: onto a slot (replaces it), or anywhere else (fills empty slots). */
+async function dropImages(si, files) {
+  if (!files.length) { toast(MSG.unsupported, true); return; }
+  if (si < 0 || !state.slots[si]) { await addImages(files); return; }
+  const first = files.filter(isSupportedFile);
+  if (!first.length) { toast(`${MSG.unsupported} Skipped: ${summarizeRejected(files)}`, true); return; }
+  await setSlotImageFromFile(si, first[0]);
+  const rest = files.filter((f) => f !== first[0]);
+  if (rest.length) await addImages(rest);
+  if (state.slots[si]) selectSlot(si);
+}
 
 /* ============================================================
    Layout changes
@@ -969,7 +1087,7 @@ async function setSlotCount(n, { silent = false } = {}) {
     }
     const removed = state.slots.splice(1, 1)[0];
     if (removed.img && !state.slots.some((o) => o.img === removed.img)) releaseImg(removed.img);
-    store.deleteItems(removed.collection.map((e) => e.id));
+    if (!removed.folder) store.deleteItems(removed.collection.map((e) => e.id));
     state.dividers = evenDividers(2);
     if (state.sel.type === 'slot') state.sel.index = Math.max(0, state.sel.index - (state.sel.index >= 1 ? 1 : 0));
   }
@@ -1067,6 +1185,10 @@ function refillBag(slot) {
 
 async function randomizeSlot(index, { quiet = false } = {}) {
   const slot = state.slots[index];
+  if (slot && slot.folder && !(await refreshFolder(index, { ask: true }))) {
+    if (!quiet) toast('Allow access to the folder to use it. Click Randomize again.', true);
+    return false;
+  }
   if (!slot || !slot.collection.length) {
     if (!quiet) toast(MSG.collectionEmpty, true);
     return false;
@@ -1080,10 +1202,16 @@ async function randomizeSlot(index, { quiet = false } = {}) {
     const pick = slot.bag.pop();
     const entry = slot.collection[pick];
     try {
-      const item = await store.getItem(entry.id);
-      if (!item || (!item.blob && !item.data)) throw new Error('missing');
-      const type = item.type || (item.blob && item.blob.type) || 'image/jpeg';
-      const file = new File([item.data || item.blob], entry.name || 'image', { type });
+      let file;
+      if (entry.path) {
+        if (!slot.folder) throw new Error('folder not linked');
+        file = await folders.fileFromPath(slot.folder.handle, entry.path);
+      } else {
+        const item = await store.getItem(entry.id);
+        if (!item || (!item.blob && !item.data)) throw new Error('missing');
+        const type = item.type || (item.blob && item.blob.type) || 'image/jpeg';
+        file = new File([item.data || item.blob], entry.name || 'image', { type });
+      }
       const img = await loadImageFile(file);
       if (state.slots[index] !== slot) { releaseImg(img); return false; } // layout changed meanwhile
       setSlotImg(slot, img);
@@ -1092,6 +1220,16 @@ async function randomizeSlot(index, { quiet = false } = {}) {
     } catch (err) {
       console.warn('randomize failed for', entry && entry.name, err);
       failures++;
+      // the file was moved or deleted in the folder: forget it and rescan next time
+      if (entry.path && err && err.name === 'NotFoundError' && slot.collection[pick] === entry) {
+        slot.collection.splice(pick, 1);
+        slot.bag = [];
+        slot.lastPick = -1;
+        if (slot.folder) slot.folder.scanned = false;
+        saveCollections();
+        syncCollections();
+        if (!slot.collection.length) break;
+      }
     }
   }
   if (!quiet || failures) {
@@ -1103,6 +1241,13 @@ async function randomizeSlot(index, { quiet = false } = {}) {
 async function randomizeAll() {
   const targets = state.slots.map((s, i) => (s.collection.length ? i : -1)).filter((i) => i >= 0);
   if (!targets.length) { toast(MSG.collectionEmpty, true); return; }
+  // folder permissions first, one after the other (the browser asks once per folder)
+  for (const i of targets) {
+    if (state.slots[i].folder && !(await refreshFolder(i, { ask: true }))) {
+      toast('Allow access to the folder to use it. Click Randomize again.', true);
+      return;
+    }
+  }
   const results = await Promise.all(targets.map((i) => randomizeSlot(i, { quiet: true })));
   syncUI();
   requestRender();
@@ -1115,12 +1260,77 @@ const newEntryId = () => `${Date.now().toString(36)}-${(entryCounter++).toString
 function saveCollections() {
   const data = state.slots.map((sl) => sl.collection);
   store.setMeta('collections', data);
+  store.setMeta('folders', state.slots.map((sl) => (sl.folder
+    ? { handle: sl.folder.handle, name: sl.folder.name, recursive: sl.folder.recursive } : null)));
+}
+
+/* ---------- collections linked to a folder on the computer (PC) ---------- */
+const folderEntries = (list) => list.map((f) => ({ id: 'F:' + f.path.join('/'), name: f.name, path: f.path }));
+
+/** Makes sure a linked folder can be read, and (re)reads its file list when needed. */
+async function refreshFolder(index, { ask = false, force = false } = {}) {
+  const slot = state.slots[index];
+  const f = slot && slot.folder;
+  if (!f) return true;
+  if (!(await folders.ensureReadAccess(f.handle, ask))) return false;
+  if (f.scanned && !force) return true;
+  try {
+    const list = await folders.scanFolder(f.handle, { recursive: f.recursive });
+    slot.collection = folderEntries(list);
+    slot.bag = [];
+    slot.lastPick = -1;
+    f.scanned = true;
+    saveCollections();
+    syncUI();
+    return true;
+  } catch (err) {
+    console.warn('folder scan failed', err);
+    return false;
+  }
+}
+
+async function linkFolder(index, handle = null) {
+  const slot = state.slots[index];
+  if (!slot) return;
+  const label = slotLabels()[index];
+  try {
+    if (!handle) handle = await folders.pickFolder('collage-' + index);
+  } catch (err) {
+    if (err && err.name !== 'AbortError') toast('Could not open the folder.', true);
+    return;
+  }
+  const recursive = !!loadSetting('includeSubfolders', false);
+  if (!(await folders.ensureReadAccess(handle, true))) { toast('Access to the folder was not allowed.', true); return; }
+  toast('Reading folder…');
+  let list;
+  try { list = await folders.scanFolder(handle, { recursive }); } catch (err) {
+    console.warn(err);
+    toast('Could not read the folder.', true);
+    return;
+  }
+  if (!list.length) {
+    toast(`No images found in “${handle.name}”${recursive ? '' : ' (subfolders are not included)'}.`, true);
+    return;
+  }
+  if (state.slots[index] !== slot) return;
+  if (!slot.folder) store.deleteItems(slot.collection.map((e) => e.id));
+  slot.collection = folderEntries(list);
+  slot.folder = { handle, name: handle.name, recursive, scanned: true };
+  slot.bag = [];
+  slot.lastPick = -1;
+  saveCollections();
+  syncUI();
+  toast(`${label}: ${list.length} images from “${handle.name}”`);
 }
 
 async function importCollection(index, files, merge = false) {
   const slot = state.slots[index];
   if (!slot) return;
   const label = slotLabels()[index];
+  if (slot.folder && merge) {
+    toast(`${label} is linked to the folder “${slot.folder.name}”. Clear the collection first to add single images.`, true);
+    return;
+  }
   // In merge mode (used to add the images that were missed), files that are already in the
   // collection are skipped, so you can simply select the same images again.
   let candidates = files;
@@ -1218,8 +1428,9 @@ async function importCollection(index, files, merge = false) {
   if (merge) {
     slot.collection = slot.collection.concat(entries);
   } else {
-    const oldIds = slot.collection.map((e) => e.id);
+    const oldIds = slot.folder ? [] : slot.collection.map((e) => e.id);
     slot.collection = entries;
+    slot.folder = null;
     store.deleteItems(oldIds);
   }
   slot.bag = [];
@@ -1253,8 +1464,9 @@ async function importCollection(index, files, merge = false) {
 function clearCollection(index) {
   const slot = state.slots[index];
   if (!slot) return;
-  store.deleteItems(slot.collection.map((e) => e.id));
+  if (!slot.folder) store.deleteItems(slot.collection.map((e) => e.id));
   slot.collection = [];
+  slot.folder = null;
   slot.bag = [];
   slot.lastPick = -1;
   saveCollections();
@@ -1264,17 +1476,25 @@ function clearCollection(index) {
 async function restoreCollections() {
   const saved = await store.getMeta('collections');
   if (!Array.isArray(saved) || !saved.some((c) => Array.isArray(c) && c.length)) return;
+  let savedFolders = await store.getMeta('folders');
+  if (!Array.isArray(savedFolders)) savedFolders = [];
   const valid = (c) => (Array.isArray(c) ? c.filter((e) => e && typeof e.id === 'string') : []);
   let lists = saved.map(valid);
+  let flds = lists.map((_, i) => savedFolders[i] || null);
   if (lists.length === 3 && state.slots.length === 2) {
     if (lists[1].length) await setSlotCount(3, { silent: true });
-    else lists = [lists[0], lists[2]];
+    else { lists = [lists[0], lists[2]]; flds = [flds[0], flds[2]]; }
   }
-  if (lists.length === 2 && state.slots.length === 3) lists = [lists[0], [], lists[1]];
-  state.slots.forEach((sl, i) => { sl.collection = lists[i] || []; sl.bag = []; sl.lastPick = -1; });
+  if (lists.length === 2 && state.slots.length === 3) { lists = [lists[0], [], lists[1]]; flds = [flds[0], null, flds[1]]; }
+  state.slots.forEach((sl, i) => {
+    sl.collection = lists[i] || [];
+    sl.folder = flds[i] && flds[i].handle ? { handle: flds[i].handle, name: flds[i].name, recursive: !!flds[i].recursive, scanned: false } : null;
+    sl.bag = [];
+    sl.lastPick = -1;
+  });
   saveCollections();
   syncUI();
-  store.pruneItems(state.slots.flatMap((sl) => sl.collection.map((e) => e.id)));
+  store.pruneItems(state.slots.flatMap((sl) => (sl.folder ? [] : sl.collection.map((e) => e.id))));
 }
 
 let collectionMerge = false;
@@ -1661,13 +1881,7 @@ $('btnToggleSheet').addEventListener('click', () => setSheet(sheet.classList.con
    ============================================================ */
 // Images tab
 $('btnChangeImage').addEventListener('click', () => openChangePicker(selectedSlotIndex()));
-$('btnFlip').addEventListener('click', () => {
-  const s = state.slots[selectedSlotIndex()];
-  if (!s || !s.img) return;
-  s.img.tf.flip = !s.img.tf.flip;
-  syncUI();
-  requestRender();
-});
+$('btnFlip').addEventListener('click', () => flipSlot(selectedSlotIndex()));
 $('btnResetSlot').addEventListener('click', () => resetSlot(selectedSlotIndex()));
 $('btnFlipBar').addEventListener('click', () => $('btnFlip').click());
 $('rotSlider').addEventListener('input', (e) => {
@@ -1879,17 +2093,30 @@ function syncCollections() {
     const div = document.createElement('div');
     div.className = 'coll';
     div.innerHTML = `
-      <div class="coll-head"><b>${labels[i]}</b><span class="coll-status">${n ? `${labels[i]}: ${n} item${n === 1 ? '' : 's'}${mb ? ` (${mb.toFixed(0)} MB)` : ''}` : 'No collection'}</span></div>
+      <div class="coll-head"><b>${labels[i]}</b><span class="coll-status"></span></div>
       <div class="row">
         <button class="btn" data-act="pick">Select images for ${labels[i]}</button>
         <button class="btn" data-act="rand"${n ? '' : ' disabled'}>Randomize ${labels[i]}</button>
       </div>
-      ${n ? '<button class="btn danger wide" data-act="clear">Clear collection</button>' : ''}`;
+      ${folders.folderSupported ? `<div class="row"><button class="btn" data-act="folder">${slot.folder ? 'Change folder' : 'Link a folder'}</button>${slot.folder ? '<button class="btn" data-act="rescan">Rescan folder</button>' : ''}</div>` : ''}
+      ${n || slot.folder ? '<button class="btn danger wide" data-act="clear">Clear collection</button>' : ''}
+      ${folders.folderSupported && !n && !slot.folder ? '<p class="hint desk-only">You can also drop images or a whole folder here from Explorer.</p>' : ''}`;
+    div.dataset.slot = String(i);
+    div.querySelector('.coll-status').textContent = slot.folder
+      ? `${n} image${n === 1 ? '' : 's'} · folder: ${slot.folder.name}`
+      : (n ? `${labels[i]}: ${n} item${n === 1 ? '' : 's'}${mb ? ` (${mb.toFixed(0)} MB)` : ''}` : 'No collection');
+    const folderBtn = div.querySelector('[data-act="folder"]');
+    if (folderBtn) folderBtn.addEventListener('click', () => linkFolder(i));
+    const rescanBtn = div.querySelector('[data-act="rescan"]');
+    if (rescanBtn) rescanBtn.addEventListener('click', async () => {
+      const ok = await refreshFolder(i, { ask: true, force: true });
+      toast(ok ? `${labels[i]}: ${state.slots[i].collection.length} images in the folder` : 'Could not read the folder.', !ok);
+    });
     const clearBtn = div.querySelector('[data-act="clear"]');
     if (clearBtn) clearBtn.addEventListener('click', async () => {
       const res = await showDialog({
         title: 'Clear collection?',
-        body: `<p>Remove all ${n} images from the ${labels[i].toLowerCase()} collection? Your photos on the phone are not affected.</p>`,
+        body: `<p>Remove all ${n} images from the ${labels[i].toLowerCase()} collection? ${slot.folder ? 'The folder and the files in it are not affected.' : 'Your original photos are not affected.'}</p>`,
         buttons: [{ label: 'Cancel', value: 'cancel' }, { label: 'Clear', value: 'ok', danger: true }],
       });
       if (res === 'ok') clearCollection(i);
@@ -2056,6 +2283,69 @@ function addSwatches(inputId) {
 }
 addSwatches('textColor');
 addSwatches('bgColor');
+
+/* ============================================================
+   PC version: keyboard, right-click menu, drag and drop, folders
+   ============================================================ */
+const desktopMedia = window.matchMedia('(min-width: 900px) and (hover: hover) and (pointer: fine)');
+function syncDesktopMode() {
+  document.documentElement.classList.toggle('desktop', desktopMedia.matches);
+  if (desktopMedia.matches) setSheet(true);
+  setTimeout(layoutStage, 50);
+}
+desktopMedia.addEventListener('change', syncDesktopMode);
+syncDesktopMode();
+
+$('includeSubfolders').checked = !!loadSetting('includeSubfolders', false);
+$('includeSubfolders').addEventListener('change', (e) => saveSetting('includeSubfolders', e.target.checked));
+$('folderSettings').hidden = !folders.folderSupported;
+
+initDesktop({
+  state,
+  stage,
+  selectedSlotIndex,
+  lastSlot: () => clamp(state.lastSlot, 0, state.slots.length - 1),
+  selectSlot,
+  selectText,
+  flipSlot,
+  resetSlot,
+  rotateSlotBy,
+  nudgeSelected,
+  resizeSelected,
+  addText,
+  removeSelectedText,
+  removeSlotImage,
+  duplicateText,
+  editText,
+  editSelectedText: () => { const t = selectedText(); if (t) editText(t.id); },
+  openChangePicker,
+  openAddPicker: () => $('btnAddImages').click(),
+  save: (mode) => doExport(mode),
+  randomizeAll: () => runTopRandom($('btnRandomizeAll'), randomizeAll),
+  randomizeSelected: async (i) => {
+    if (!state.slots[i] || !state.slots[i].collection.length) { toast(MSG.collectionEmpty, true); return; }
+    await runTopRandom($('btnRandomizeAll'), async () => {
+      const ok = await randomizeSlot(i);
+      if (ok) { state.sel = { type: 'slot', index: i }; state.lastSlot = i; }
+      syncUI();
+      requestRender();
+    });
+  },
+  hitAt: (clientX, clientY) => {
+    const p = toLogical({ clientX, clientY });
+    const t = hitText(p);
+    if (t) return { type: 'text', id: t.id };
+    const si = hitSlot(p);
+    return si >= 0 ? { type: 'slot', index: si } : { type: 'none' };
+  },
+  setDropSlot: (i) => { if (ui.dropSlot !== i) { ui.dropSlot = i; requestRender(); } },
+  dropImages,
+  importCollection,
+  linkFolder,
+  includeSubfolders: () => !!loadSetting('includeSubfolders', false),
+  isModalOpen: () => !$('modal').hidden || !$('progress').hidden,
+  closeDialog: () => { if (dialogResolve) { $('modal').hidden = true; const r = dialogResolve; dialogResolve = null; r('cancel'); } },
+});
 
 /* ============================================================
    Start

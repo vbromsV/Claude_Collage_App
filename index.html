@@ -163,6 +163,13 @@
             <p class="hint">A collection is a set of images for one slot. Randomize picks a new one each time, with no repeats until all have been used.</p>
             <div id="collectionList"></div>
             <button class="btn primary wide" id="btnRandomizeAll">Randomize All</button>
+            <div id="folderSettings" hidden>
+              <label class="switch-row">
+                <span>Include subfolders when linking a folder</span>
+                <input type="checkbox" class="switch" id="includeSubfolders">
+              </label>
+              <p class="hint">A linked folder is read from the computer each time. New pictures you add to the folder show up after “Rescan folder”. The browser may ask for permission to read the folder again after a restart.</p>
+            </div>
           </div>
 
           <!-- EXPORT -->
@@ -193,6 +200,32 @@
               <li><b>Tap an empty slot</b> to pick an image for it.</li>
               <li><b>Flip</b> and the <b>shuffle buttons</b> below the collage work without opening the menu. Flip mirrors the selected image. Shuffle randomizes a slot (Left, Middle, Right…) or all slots from their collections, without opening the menu.</li>
             </ul>
+
+            <div class="desk-only">
+              <h3>Mouse and keyboard (PC)</h3>
+              <ul>
+                <li><b>Drag</b> the image to move it. <b>Mouse wheel</b> zooms at the pointer. <b>Shift + wheel</b> rotates.</li>
+                <li>Wheel over a text changes its size. <b>Double-click</b> a text to edit it.</li>
+                <li><b>Right-click</b> a slot or text for a menu.</li>
+                <li>Drag <b>pictures from Explorer</b> onto a slot. Drag pictures or a whole <b>folder</b> onto a collection card in the Collections tab.</li>
+              </ul>
+              <table class="keys">
+                <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></td><td>Select slot</td></tr>
+                <tr><td><kbd>F</kbd></td><td>Flip</td></tr>
+                <tr><td><kbd>R</kbd></td><td>Randomize selected slot</td></tr>
+                <tr><td><kbd>Space</kbd> or <kbd>Shift</kbd>+<kbd>R</kbd></td><td>Randomize all</td></tr>
+                <tr><td><kbd>←</kbd> <kbd>↑</kbd> <kbd>→</kbd> <kbd>↓</kbd></td><td>Move image or text (Shift = faster)</td></tr>
+                <tr><td><kbd>+</kbd> <kbd>−</kbd></td><td>Zoom image / text size</td></tr>
+                <tr><td><kbd>Q</kbd> <kbd>E</kbd></td><td>Rotate (Shift = 1° steps)</td></tr>
+                <tr><td><kbd>0</kbd></td><td>Reset image</td></tr>
+                <tr><td><kbd>T</kbd></td><td>Add text</td></tr>
+                <tr><td><kbd>Enter</kbd> / <kbd>Del</kbd></td><td>Edit / delete selected text</td></tr>
+                <tr><td><kbd>Esc</kbd></td><td>Close dialog or deselect text</td></tr>
+                <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Quick save</td></tr>
+                <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></td><td>Save as…</td></tr>
+                <tr><td><kbd>Ctrl</kbd>+<kbd>O</kbd></td><td>Add images</td></tr>
+              </table>
+            </div>
 
             <h3>GIFs</h3>
             <ul>
