@@ -7,13 +7,14 @@ export function initDesktop(api) {
   const sel = () => api.selectedSlotIndex();
 
   /* ---------------- keyboard ---------------- */
+  const NOT_TEXT = ['checkbox', 'button', 'range', 'color', 'file'];
   document.addEventListener('keydown', (e) => {
     if (e.defaultPrevented) return;
     const mod = e.ctrlKey || e.metaKey;
     const tag = (e.target && e.target.tagName) || '';
     const typing = tag === 'TEXTAREA' || tag === 'SELECT' || e.target.isContentEditable ||
-      (tag === 'INPUT' && !['checkbox', 'button'].includes(e.target.type));
-    const onButton = tag === 'BUTTON' || (tag === 'INPUT' && ['checkbox', 'button'].includes(e.target.type));
+      (tag === 'INPUT' && !NOT_TEXT.includes(e.target.type));
+    const onButton = tag === 'BUTTON' || (tag === 'INPUT' && NOT_TEXT.includes(e.target.type));
     const key = e.key;
 
     if (key === 'Escape') {
@@ -23,12 +24,22 @@ export function initDesktop(api) {
       if (state.sel.type === 'text') { api.selectSlot(api.lastSlot()); e.preventDefault(); }
       return;
     }
-    if (api.isModalOpen()) return;
+    if (api.isModalOpen()) {
+      if (mod && key === 'Enter') { // finish a text without reaching for the mouse
+        const ok = document.querySelector('#modalActions .btn.primary');
+        if (ok) { e.preventDefault(); ok.click(); }
+      }
+      return;
+    }
 
     if (mod && !e.altKey) {
       const k = key.toLowerCase();
       if (k === 's') { e.preventDefault(); api.save(e.shiftKey ? 'saveas' : 'quick'); }
       else if (k === 'o') { e.preventDefault(); api.openAddPicker(); }
+      else if (typing) return; // the field's own undo and copy
+      else if (k === 'z') { e.preventDefault(); if (e.shiftKey) api.redo(); else api.undo(); }
+      else if (k === 'y') { e.preventDefault(); api.redo(); }
+      else if (k === 'c' && !String(window.getSelection())) { e.preventDefault(); api.copyCollage(); }
       return;
     }
     if (typing || e.altKey) return;
@@ -42,6 +53,10 @@ export function initDesktop(api) {
       case 'r': case 'R':
         e.preventDefault();
         if (e.shiftKey) api.randomizeAll(); else api.randomizeSelected(slotIdx);
+        return;
+      case 'b': case 'B': e.preventDefault(); api.backShuffle(); return;
+      case 'l': case 'L':
+        if (state.slots[slotIdx].collection.length) { e.preventDefault(); api.toggleLock(slotIdx); }
         return;
       case ' ':
         if (onButton) return;
@@ -60,7 +75,6 @@ export function initDesktop(api) {
       case '-': case '_': e.preventDefault(); api.resizeSelected(e.shiftKey ? 0.8 : 1 / 1.1); return;
       case 'q': case 'Q': e.preventDefault(); api.rotateSlotBy(slotIdx, e.shiftKey ? -1 : -5); return;
       case 'e': case 'E':
-        if (onButton) return;
         e.preventDefault(); api.rotateSlotBy(slotIdx, e.shiftKey ? 1 : 5); return;
       case '0': e.preventDefault(); api.resetSlot(slotIdx); return;
       case 't': case 'T': e.preventDefault(); api.addText(); return;
@@ -73,6 +87,15 @@ export function initDesktop(api) {
         return;
       default:
     }
+  });
+
+  document.addEventListener('paste', (e) => {
+    const tag = (e.target && e.target.tagName) || '';
+    if (api.isModalOpen() || tag === 'TEXTAREA' || (tag === 'INPUT' && !NOT_TEXT.includes(e.target.type))) return;
+    const files = e.clipboardData ? [...e.clipboardData.files] : [];
+    if (!files.length) return;
+    e.preventDefault();
+    api.pasteImages(files);
   });
 
   /* ---------------- right-click menu ---------------- */
@@ -129,14 +152,19 @@ export function initDesktop(api) {
       api.selectSlot(i);
       const s = state.slots[i];
       const items = [
-        { label: s.img ? 'Change image…' : 'Add image…', hint: 'Ctrl+O', run: () => api.openChangePicker(i) },
+        { label: s.img ? 'Change image…' : 'Add image…', run: () => api.openChangePicker(i) },
       ];
       if (s.img) {
         items.push({ label: 'Flip', hint: 'F', run: () => api.flipSlot(i) });
         items.push({ label: 'Reset position and zoom', hint: '0', run: () => api.resetSlot(i) });
       }
-      if (s.collection.length) items.push({ label: 'Randomize this slot', hint: 'R', run: () => api.randomizeSelected(i) });
+      if (s.collection.length) {
+        items.push({ label: 'Randomize this slot', hint: 'R', run: () => api.randomizeSelected(i) });
+        items.push({ label: s.locked ? 'Unlock' : 'Lock (skip in Randomize all)', hint: 'L', run: () => api.toggleLock(i) });
+      }
+      if (state.back.length) items.push({ label: 'Back to previous shuffle', hint: 'B', run: () => api.backShuffle() });
       items.push({ label: 'Add text', hint: 'T', run: () => api.addText() });
+      if (state.slots.some((sl) => sl.img)) items.push({ label: 'Copy collage', hint: 'Ctrl+C', run: () => api.copyCollage() });
       if (s.img) { items.push('-'); items.push({ label: 'Remove image', danger: true, run: () => api.removeSlotImage(i) }); }
       openMenu(e.clientX, e.clientY, items);
     }
@@ -156,20 +184,19 @@ export function initDesktop(api) {
     if (!folders.dropHasFiles(e.dataTransfer)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
-    const hit = api.hitAt(e.clientX, e.clientY);
-    api.setDropSlot(hit.type === 'slot' ? hit.index : -1);
+    api.setDropSlot(api.slotAt(e.clientX, e.clientY)); // the slot, also when a text lies on top
   });
   stage.addEventListener('dragleave', () => api.setDropSlot(-1));
   stage.addEventListener('drop', async (e) => {
     if (!folders.dropHasFiles(e.dataTransfer)) return;
     e.preventDefault();
     e.stopPropagation();
-    const hit = api.hitAt(e.clientX, e.clientY);
+    const slot = api.slotAt(e.clientX, e.clientY);
     const captured = folders.captureDrop(e.dataTransfer); // must happen right now
     api.setDropSlot(-1);
     let files = captured.files;
     if (captured.entries.some((en) => en.isDirectory)) files = await folders.filesFromCapturedDrop(captured, { recursive: false });
-    await api.dropImages(hit.type === 'slot' ? hit.index : -1, files);
+    await api.dropImages(slot, files);
   });
 
   // Collection cards in the side panel

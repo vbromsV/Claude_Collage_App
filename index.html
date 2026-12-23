@@ -20,6 +20,12 @@
     <header class="topbar">
       <h1 class="app-name">Collage</h1>
       <div class="topbar-actions">
+        <button class="icon-btn" id="btnUndo" aria-label="Undo" title="Undo" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.5 8c-2.65 0-5.05 1-6.9 2.6L2 7v9h9l-3.62-3.62A8 8 0 0 1 20.1 16l2.37-.78A10.5 10.5 0 0 0 12.5 8z"/></svg>
+        </button>
+        <button class="icon-btn" id="btnRedo" aria-label="Redo" title="Redo" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.4 10.6A10.5 10.5 0 0 0 1.54 15.22L3.9 16a8 8 0 0 1 12.72-3.62L13 16h9V7l-3.6 3.6z"/></svg>
+        </button>
         <button class="icon-btn" id="btnTopReset" aria-label="Reset image adjustments" title="Reset image adjustments">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V2L7 6l5 4V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7z"/></svg>
         </button>
@@ -37,6 +43,10 @@
       <button class="btn bar-btn flip-btn" id="btnFlipBar" aria-label="Flip image">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 21h2v-2h-2v2zm4-12h2V7h-2v2zM3 5v14c0 1.1.9 2 2 2h4v-2H5V5h4V3H5c-1.1 0-2 .9-2 2zm16-2v2h2c0-1.1-.9-2-2-2zm-8 20h2V1h-2v22zm8-6h2v-2h-2v2zM15 5h2V3h-2v2zm4 8h2v-2h-2v2zm0 8c1.1 0 2-.9 2-2h-2v2z"/></svg>
         <span>Flip</span>
+      </button>
+      <button class="btn bar-btn back-btn" id="btnBack" aria-label="Back to the previous shuffle" title="Back to the previous shuffle" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3a9 9 0 0 0-9 9H1l4 4 4-4H6a7 7 0 1 1 2.05 4.95L6.64 18.36A9 9 0 1 0 13 3zm-1 5v5l4.25 2.52.77-1.28-3.52-2.09V8H12z"/></svg>
+        <span>Back</span>
       </button>
       <div class="rand-btns" id="randBtns" hidden></div>
     </div>
@@ -83,7 +93,8 @@
               <span class="field-label">Rotation <output id="rotValue">0°</output></span>
               <input type="range" id="rotSlider" min="0" max="360" step="1" value="0">
             </label>
-            <p class="hint">One finger: move &middot; Pinch: zoom &middot; Two-finger twist: rotate &middot; Tap an empty slot to add an image.</p>
+            <p class="hint desk-only">Drag: move &middot; Wheel: zoom &middot; Shift + wheel: rotate &middot; Right-click: menu</p>
+            <p class="hint touch-only">One finger: move &middot; Pinch: zoom &middot; Two-finger twist: rotate &middot; Tap an empty slot to add an image.</p>
           </div>
 
           <!-- TEXT -->
@@ -128,7 +139,8 @@
                 <input type="checkbox" class="switch" id="fullWidthToggle">
               </label>
             </div>
-            <p class="hint" id="textHint">Tap text to select it, drag to move, double-tap to edit, pinch to resize.</p>
+            <p class="hint desk-only">Click text to select it, drag to move, double-click to edit, wheel to resize.</p>
+            <p class="hint touch-only" id="textHint">Tap text to select it, drag to move, double-tap to edit, pinch to resize.</p>
           </div>
 
           <!-- LAYOUT -->
@@ -179,7 +191,21 @@
               <button class="btn primary" id="btnQuickSave2">Quick Save</button>
               <button class="btn" id="btnSaveAs">Save As…</button>
             </div>
+            <button class="btn wide" id="btnCopy">Copy collage</button>
+            <div class="field-label" style="margin-top:14px">JPEG quality</div>
+            <div class="row seg" id="qualitySeg">
+              <button class="seg-btn" data-size="2048">Standard</button>
+              <button class="seg-btn" data-size="4096">High</button>
+            </div>
             <p class="hint" id="exportDetail"></p>
+            <div id="saveFolderBox" hidden>
+              <div class="field-label" style="margin-top:14px">Save folder</div>
+              <div class="row">
+                <button class="btn" id="btnSaveFolder">Choose save folder</button>
+                <button class="btn" id="btnSaveFolderClear" hidden>Use Downloads</button>
+              </div>
+              <p class="hint" id="saveFolderName"></p>
+            </div>
           </div>
 
           <!-- HELP -->
@@ -187,6 +213,9 @@
             <div id="installBox" hidden>
               <button class="btn primary wide" id="btnInstall">Install app</button>
             </div>
+            <h3>Start over</h3>
+            <button class="btn danger wide" id="btnResetAll">Reset everything</button>
+            <p class="hint">Removes all images, texts and collections and gives you a blank collage.</p>
             <p class="hint" id="iosInstallHint" hidden>To install: tap the Share button in Safari, then “Add to Home Screen”.</p>
 
             <h3>Gestures</h3>
@@ -198,7 +227,10 @@
               <li><b>Drag a divider line</b> to resize the slots.</li>
               <li><b>Double-tap</b> text to edit it.</li>
               <li><b>Tap an empty slot</b> to pick an image for it.</li>
-              <li><b>Flip</b> and the <b>shuffle buttons</b> below the collage work without opening the menu. Flip mirrors the selected image. Shuffle randomizes a slot (Left, Middle, Right…) or all slots from their collections, without opening the menu.</li>
+              <li><b>Flip</b> and the <b>shuffle buttons</b> below the collage work without opening the menu. Flip mirrors the selected image. Shuffle randomizes a slot (Left, Middle, Right…) or all slots from their collections.</li>
+              <li><b>Back</b> returns to the images from before the latest shuffle. Tap again to go further back.</li>
+              <li><b>Hold a shuffle button</b> (right-click on PC) to lock that slot, so that All skips it. Hold again to unlock.</li>
+              <li><b>Undo</b> and <b>redo</b> are at the top. Your collage is saved in the app all the time and is still there next time you open it.</li>
             </ul>
 
             <div class="desk-only">
@@ -214,6 +246,10 @@
                 <tr><td><kbd>F</kbd></td><td>Flip</td></tr>
                 <tr><td><kbd>R</kbd></td><td>Randomize selected slot</td></tr>
                 <tr><td><kbd>Space</kbd> or <kbd>Shift</kbd>+<kbd>R</kbd></td><td>Randomize all</td></tr>
+                <tr><td><kbd>B</kbd></td><td>Back to the previous shuffle</td></tr>
+                <tr><td><kbd>L</kbd></td><td>Lock slot (Randomize all skips it)</td></tr>
+                <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>Undo / redo</td></tr>
+                <tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>Ctrl</kbd>+<kbd>V</kbd></td><td>Copy collage / paste image</td></tr>
                 <tr><td><kbd>←</kbd> <kbd>↑</kbd> <kbd>→</kbd> <kbd>↓</kbd></td><td>Move image or text (Shift = faster)</td></tr>
                 <tr><td><kbd>+</kbd> <kbd>−</kbd></td><td>Zoom image / text size</td></tr>
                 <tr><td><kbd>Q</kbd> <kbd>E</kbd></td><td>Rotate (Shift = 1° steps)</td></tr>
@@ -233,7 +269,7 @@
               <li>If the collage contains a GIF, it is exported as an animated GIF. Otherwise it is exported as JPEG.</li>
               <li>The first GIF in the collage (left/top first) sets the animation: its frames and timing are used.</li>
               <li>Other images, including any other GIFs, appear as still pictures in the exported GIF.</li>
-              <li>GIFs are exported at 720 px on the long side and up to 256 colors per frame, so they stay a reasonable size. JPEGs are exported at 2048 px.</li>
+              <li>GIFs are exported at 720 px on the long side and up to 256 colors per frame, so they stay a reasonable size. JPEGs are exported at 2048 px, or up to 4096 px with High quality (Export tab).</li>
             </ul>
 
             <h3>Settings</h3>
@@ -244,7 +280,7 @@
 
             <h3>Privacy</h3>
             <p>In the Android app, saved collages go to <b>Pictures/Collage</b> and show up in Google Photos.</p>
-            <p>Everything happens on your device. Your images are never uploaded anywhere. The app works offline once it has been opened.</p>
+            <p>Everything happens on your device. Your images are never uploaded anywhere. The collage and collections are kept inside the app until you remove them. The app works offline once it has been opened.</p>
             <p class="version">Version <span id="appVersion"></span></p>
           </div>
         </div>
@@ -257,6 +293,7 @@
   <input type="file" id="fileChange" accept="image/*,.jpg,.jpeg,.png,.webp,.gif" hidden>
   <input type="file" id="fileCollection" accept="image/*,.jpg,.jpeg,.png,.webp,.gif" multiple hidden>
 
+  <button class="update-bar" id="updateBar" hidden>New version ready. Tap to restart.</button>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <div class="modal" id="modal" hidden>

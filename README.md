@@ -30,11 +30,16 @@ Bygget finns under fliken **Actions** i repot, och färdiga filer under **Releas
 
 ## Uppdateringar
 
-När filerna ändras: höj `VERSION` i `sw.js` (t.ex. `collage-v1.0.1`). Telefonen hämtar den nya versionen nästa gång appen öppnas med internet (ibland krävs att appen öppnas två gånger).
+När filerna ändras: höj `VERSION` i `sw.js` **och** `APP_VERSION` i `js/app.js`. Utan ny `VERSION` hämtas inget nytt.
+Appen hämtar hela den nya versionen i bakgrunden och visar knappen *New version ready* när den är klar.
 
 ## Filer
 
 - `index.html`, `css/app.css`, `js/app.js` – själva appen
+- `js/desktop.js` – tangentbord, högerklick, dra och släpp (PC)
+- `js/folders.js` – länkade mappar och sparmapp
+- `js/store.js` – lagring i appen (kollektioner och pågående kollage)
+- `js/heic.js` – läsa HEIC-bilder
 - `js/gif.js` – läsa/skapa GIF
 - `lib/` – GIF-bibliotek (gifenc, omggif – MIT-licens)
 - `sw.js`, `manifest.webmanifest`, `icons/` – gör appen installerbar och offline

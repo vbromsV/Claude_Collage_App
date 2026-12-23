@@ -1,6 +1,6 @@
 // Service worker: keeps the app shell available offline.
-// Bump VERSION whenever app files change so phones pick up the new version.
-const VERSION = 'collage-v2.0.0';
+// Bump VERSION whenever app files change: that is what makes phones and PCs fetch the new version.
+const VERSION = 'collage-v3.0.0';
 const SHELL = [
   './',
   './index.html',
@@ -22,43 +22,37 @@ const SHELL = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(VERSION).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting())
-  );
+  event.waitUntil((async () => {
+    const cache = await caches.open(VERSION);
+    // 'reload' skips the browser's own cache, so a version never contains older files.
+    await cache.addAll(SHELL.map((url) => new Request(url, { cache: 'reload' })));
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== VERSION).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('collage-') && k !== VERSION).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
 
-// Stale-while-revalidate: answer from cache immediately (works offline),
-// and refresh the cache in the background when online.
+// Every file comes from the cache of this exact version (fast, works offline, and old and
+// new files are never mixed). A new version arrives as a whole when VERSION changes.
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
-  const url = new URL(req.url);
-  if (url.origin !== self.location.origin) return;
+  if (new URL(req.url).origin !== self.location.origin) return;
 
   event.respondWith((async () => {
     const cache = await caches.open(VERSION);
-    const isNav = req.mode === 'navigate';
-    const cached = await cache.match(isNav ? './index.html' : req, { ignoreSearch: true });
-    const network = fetch(req).then((res) => {
-      if (res && res.ok && res.type === 'basic') {
-        cache.put(isNav ? './index.html' : req, res.clone());
-      }
-      return res;
-    }).catch(() => null);
-    if (cached) {
-      event.waitUntil(network);
-      return cached;
+    const cached = await cache.match(req.mode === 'navigate' ? './index.html' : req, { ignoreSearch: true });
+    if (cached) return cached;
+    try {
+      return await fetch(req);
+    } catch {
+      return new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain' } });
     }
-    const res = await network;
-    if (res) return res;
-    return new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain' } });
   })());
 });

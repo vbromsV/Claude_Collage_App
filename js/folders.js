@@ -11,14 +11,14 @@ export function isImageName(name) {
   return IMG_EXT.test(name || '');
 }
 
-export function pickFolder(id) {
-  return window.showDirectoryPicker({ id, mode: 'read' });
+export function pickFolder(id, mode = 'read') {
+  return window.showDirectoryPicker({ id, mode });
 }
 
-/** True if the folder can be read now. With ask = true the browser may show a permission prompt. */
-export async function ensureReadAccess(handle, ask) {
+/** True if the folder can be used now. With ask = true the browser may show a permission prompt. */
+export async function ensureAccess(handle, ask, mode = 'read') {
   try {
-    const opts = { mode: 'read' };
+    const opts = { mode };
     if ((await handle.queryPermission(opts)) === 'granted') return true;
     if (!ask) return false;
     return (await handle.requestPermission(opts)) === 'granted';
@@ -51,6 +51,14 @@ export async function fileFromPath(root, path) {
   for (let i = 0; i < path.length - 1; i++) dir = await dir.getDirectoryHandle(path[i]);
   const fileHandle = await dir.getFileHandle(path[path.length - 1]);
   return fileHandle.getFile();
+}
+
+/** Writes a finished collage into a folder. */
+export async function writeToFolder(dir, name, blob) {
+  const fileHandle = await dir.getFileHandle(name, { create: true });
+  const w = await fileHandle.createWritable();
+  await w.write(blob);
+  await w.close();
 }
 
 /* ---------- drag and drop ---------- */
@@ -107,8 +115,7 @@ async function walkEntry(entry, recursive, depth, out) {
     const batch = await readEntries(reader);
     if (!batch.length) break;
     for (const child of batch) {
-      if (child.isDirectory) await walkEntry(child, recursive, depth + 1, out);
-      else await walkEntry(child, recursive, depth + 1, out);
+      await walkEntry(child, recursive, depth + 1, out);
     }
   }
 }

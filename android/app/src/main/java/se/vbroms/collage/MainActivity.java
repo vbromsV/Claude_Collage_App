@@ -83,7 +83,8 @@ public class MainActivity extends Activity {
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType("image/*");
                 intent.putExtra(Intent.EXTRA_MIME_TYPES,
-                        new String[]{"image/jpeg", "image/png", "image/webp", "image/gif"});
+                        new String[]{"image/jpeg", "image/png", "image/webp", "image/gif",
+                                "image/heic", "image/heif", "image/avif"});
                 if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
                     intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                 }

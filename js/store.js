@@ -18,7 +18,13 @@ function openDb() {
         if (!db.objectStoreNames.contains('items')) db.createObjectStore('items', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta');
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        // The browser can close the connection by itself (common on phones). Open a new one next time.
+        db.onclose = () => { dbPromise = null; };
+        db.onversionchange = () => { db.close(); dbPromise = null; };
+        resolve(db);
+      };
       req.onerror = () => reject(req.error);
       req.onblocked = () => reject(new Error('blocked'));
     }).catch((err) => {
@@ -30,7 +36,17 @@ function openDb() {
   return dbPromise;
 }
 
-function run(storeName, mode, work) {
+async function run(storeName, mode, work) {
+  try {
+    return await runOnce(storeName, mode, work);
+  } catch (err) {
+    if (!err || err.name !== 'InvalidStateError' || memory) throw err;
+    dbPromise = null; // the connection was closed: reconnect and try once more
+    return runOnce(storeName, mode, work);
+  }
+}
+
+function runOnce(storeName, mode, work) {
   return openDb().then((db) => new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, mode);
     const store = tx.objectStore(storeName);
@@ -72,17 +88,30 @@ export async function getMeta(key) {
   }
 }
 
+/** Returns true if the value was stored on disk. */
 export async function setMeta(key, value) {
-  try { await run('meta', 'readwrite', (s) => s.put(value, key)); } catch (err) {
+  try { await run('meta', 'readwrite', (s) => s.put(value, key)); return true; } catch (err) {
     if (memory) memory.meta.set(key, value);
+    else console.warn('could not save', key, err);
+    return false;
   }
 }
 
-/** Removes stored items that no collection refers to any more. */
-export async function pruneItems(keepIds) {
-  const keep = new Set(keepIds);
+/** Removes every stored picture. */
+export async function clearItems() {
+  try { await run('items', 'readwrite', (s) => s.clear()); } catch (err) {
+    if (memory) memory.items.clear();
+  }
+}
+
+/**
+ * Removes stored items that nothing refers to any more. getKeep is called after the
+ * stored ids have been listed, so items added in the meantime are never at risk.
+ */
+export async function pruneItems(getKeep) {
   try {
     const all = await run('items', 'readonly', (s) => s.getAllKeys());
+    const keep = getKeep();
     const drop = (all || []).filter((id) => !keep.has(id));
     await deleteItems(drop);
   } catch { /* ignore */ }
