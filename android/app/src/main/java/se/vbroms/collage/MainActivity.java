@@ -159,9 +159,14 @@ public class MainActivity extends Activity {
                 ContentValues v = new ContentValues();
                 v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
                 v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
-                v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Collage");
+                // Android keeps videos in their own collection, which has other folders.
+                boolean video = mime != null && mime.startsWith("video/");
+                v.put(MediaStore.MediaColumns.RELATIVE_PATH,
+                        (video ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES) + "/Collage");
                 v.put(MediaStore.MediaColumns.IS_PENDING, 1);
-                Uri uri = cr.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), v);
+                Uri uri = cr.insert(video
+                        ? MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                        : MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), v);
                 if (uri == null) return "";
                 OutputStream os = cr.openOutputStream(uri);
                 if (os == null) {

@@ -21,6 +21,8 @@ export function loadGifLibs() {
   return libsPromise;
 }
 
+const frameDelay = (info) => (info.delay < 2 ? 10 : info.delay) * 10; // browsers treat 0/1 as 100 ms
+
 /**
  * Plays through the frames of a GIF in order, compositing each frame
  * (honouring disposal methods) into a full-size canvas.
@@ -54,8 +56,14 @@ export class GifFramePlayer {
     this.ctx.putImageData(this.imageData, 0, 0);
     this.pending = { info, snapshot };
     this.index++;
-    const cs = info.delay < 2 ? 10 : info.delay; // browsers treat 0/1 as 100 ms
-    return { canvas: this.canvas, delayMs: cs * 10 };
+    return { canvas: this.canvas, delayMs: frameDelay(info) };
+  }
+
+  /** Starts over from the first frame. */
+  rewind() {
+    this.index = 0;
+    this.pending = null;
+    this.pixels.fill(0);
   }
 
   applyPendingDisposal() {
@@ -73,6 +81,38 @@ export class GifFramePlayer {
       this.pixels.set(snapshot);
     }
     this.pending = null;
+  }
+}
+
+/** A GIF that can be shown at any time t; it loops by itself. Made for times that go forward. */
+export class GifClip {
+  constructor(libs, buffer) {
+    this.player = new GifFramePlayer(libs, buffer);
+    this.starts = []; // start time of every frame, ms
+    this.duration = 0;
+    for (let i = 0; i < this.player.count; i++) {
+      this.starts.push(this.duration);
+      this.duration += frameDelay(this.player.reader.frameInfo(i));
+    }
+  }
+
+  /** The canvas with the frame that is showing at time t. */
+  at(t) {
+    const local = t % this.duration;
+    let want = this.starts.length - 1;
+    while (this.starts[want] > local) want--;
+    if (want < this.player.index - 1) this.player.rewind();
+    while (this.player.index <= want) this.player.next();
+    return this.player.canvas;
+  }
+
+  /** Every moment before `end` when this GIF changes picture. */
+  changes(end) {
+    const out = [];
+    for (let loop = 0; loop < end; loop += this.duration) {
+      for (const s of this.starts) if (loop + s < end) out.push(loop + s);
+    }
+    return out;
   }
 }
 

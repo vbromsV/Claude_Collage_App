@@ -1,6 +1,6 @@
 // Service worker: keeps the app shell available offline.
 // Bump VERSION whenever app files change: that is what makes phones and PCs fetch the new version.
-const VERSION = 'collage-v3.0.0';
+const VERSION = 'collage-v3.1.0';
 const SHELL = [
   './',
   './index.html',
@@ -8,12 +8,14 @@ const SHELL = [
   './js/app.js',
   './js/gif.js',
   './js/store.js',
+  './js/video.js',
   './js/heic.js',
   './js/folders.js',
   './js/desktop.js',
   './lib/libheif-bundle.mjs',
   './lib/gifenc.esm.js',
   './lib/omggif.js',
+  './lib/mp4-muxer.mjs',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',

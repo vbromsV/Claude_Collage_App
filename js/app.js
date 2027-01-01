@@ -1,10 +1,11 @@
-import { loadGifLibs, GifFramePlayer, decodeGifFirstFrame } from './gif.js';
+import { loadGifLibs, GifClip, decodeGifFirstFrame } from './gif.js';
+import { videoSupported, encodeMp4 } from './video.js';
 import * as store from './store.js';
 import { looksLikeHeic, decodeHeicToCanvas } from './heic.js';
 import * as folders from './folders.js';
 import { initDesktop } from './desktop.js';
 
-const APP_VERSION = '3.0.0';
+const APP_VERSION = '3.1.0';
 
 /* ============================================================
    Constants
@@ -12,6 +13,9 @@ const APP_VERSION = '3.0.0';
 const BASE = 1080;                 // logical long side of the composition
 const JPEG_LONG = 2048;            // exported JPEG long side (px), standard quality
 const JPEG_LONG_HIGH = 4096;       // exported JPEG long side (px), high quality
+const VIDEO_LONG = 1080;           // exported MP4 long side (px)
+const VIDEO_FPS = 30;
+const VIDEO_MIN_MS = 5000;         // short GIFs are repeated until the video is this long
 const GIF_LONG = 720;              // exported GIF long side (px)
 const COLLECTION_MAX = 2048;       // size of collection copies when storage space is short
 const HEIC_MAX = 4096;             // HEIC photos are converted once, at most this size
@@ -33,7 +37,6 @@ const NON_IMAGE_EXT = /\.(mp4|mov|m4v|3gp|webm|mkv|avi|pdf|txt|zip|dng|raw)$/i;
 const MSG = {
   unsupported: 'Unsupported file type.',
   tooMany: 'You can add up to 3 images.',
-  gifUnavailable: 'GIF export is unavailable on this device. Exported as JPEG instead.',
   collectionEmpty: 'No images in this collection.',
   saveFailed: 'Could not save. Try again.',
 };
@@ -72,6 +75,7 @@ const blankState = () => ({
 const state = {
   ...blankState(),
   rotateGesture: loadSetting('rotateGesture', true),
+  exportFormat: loadSetting('exportFormat', 'auto'), // auto, jpg, png, gif or mp4
 };
 
 // Undo history and saved session (see the sections below).
@@ -2051,9 +2055,27 @@ $('fileCollection').addEventListener('change', (e) => {
 /* ============================================================
    Export
    ============================================================ */
-class CancelledError extends Error {}
+class CancelledError extends Error { cancelled = true; }
 
-function hasGif() { return state.slots.some((s) => s.img && s.img.isGif); }
+/** True for a GIF with more than one frame (gifFrames is 0 when the number is unknown). */
+function isMoving(img) { return !!img && img.isGif && img.gifFrames !== 1; }
+function hasGif() { return state.slots.some((s) => isMoving(s.img)); }
+
+const FILE_TYPES = {
+  jpg: { name: 'JPEG', mime: 'image/jpeg', ext: ['.jpg', '.jpeg'] },
+  png: { name: 'PNG', mime: 'image/png', ext: ['.png'] },
+  gif: { name: 'GIF', mime: 'image/gif', ext: ['.gif'] },
+  mp4: { name: 'MP4', mime: 'video/mp4', ext: ['.mp4'] },
+};
+
+/** The type the collage is saved as now. GIF and MP4 need something that moves. */
+function exportType() {
+  const moving = hasGif();
+  const wanted = state.exportFormat;
+  if (wanted === 'jpg' || wanted === 'png') return wanted;
+  if (!moving) return 'jpg';
+  return wanted === 'mp4' && videoSupported ? 'mp4' : 'gif';
+}
 
 function timestampName(ext) {
   const d = new Date();
@@ -2062,7 +2084,7 @@ function timestampName(ext) {
 }
 
 function sanitizeName(name, ext) {
-  let n = (name || '').trim().replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '-').replace(/\.(jpe?g|gif|png|webp)$/i, '');
+  let n = (name || '').trim().replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '-').replace(/\.(jpe?g|gif|png|webp|mp4)$/i, '');
   if (!n) n = timestampName(ext).replace(/\.\w+$/, '');
   return `${n.slice(0, 80)}.${ext}`;
 }
@@ -2124,9 +2146,9 @@ async function renderCollage(maxLong = JPEG_LONG) {
   }
 }
 
-async function exportJpeg() {
+async function exportStill(type = 'image/jpeg') {
   const c = await renderCollage(exportSize);
-  const blob = await canvasToBlob(c, 'image/jpeg', 0.92);
+  const blob = await canvasToBlob(c, type, 0.92); // the quality only matters for JPEG
   c.width = c.height = 0;
   return blob;
 }
@@ -2162,66 +2184,107 @@ const progress = {
 };
 $('btnCancelExport').addEventListener('click', () => { progress.cancelled = true; });
 
-async function exportGif() {
+/**
+ * Prepares a collage with moving GIFs for export. Every GIF plays at its own speed and loops.
+ * Returns the GIFs, the length of the longest one, and draw(t), which paints moment t (ms).
+ */
+async function makeMovie(longSide, even) {
   const libs = await loadGifLibs(); // throws if unavailable
-  const gi = state.slots.findIndex((s) => s.img && s.img.isGif);
-  const img = state.slots[gi].img;
-  for (const { img: im } of state.slots) if (im) await ensureLoaded(im);
-  const player = new GifFramePlayer(libs, img.gifBuffer);
-  // keep the decoded frame dimensions consistent with the editor's transform
-  if (player.width !== img.natW || player.height !== img.natH) throw new Error('GIF size mismatch');
+  for (const { img } of state.slots) if (img) await ensureLoaded(img);
+  const clips = state.slots.map(({ img }) => {
+    if (!isMoving(img) || !img.gifBuffer) return null;
+    try {
+      const clip = new GifClip(libs, img.gifBuffer);
+      // the frame size must match the editor's transform
+      return clip.player.width === img.natW && clip.player.height === img.natH && clip.player.count > 1 ? clip : null;
+    } catch (err) {
+      console.warn('this GIF is shown as a still picture', img.name, err);
+      return null;
+    }
+  });
+  const moving = clips.filter(Boolean);
+  if (!moving.length) throw new Error('no GIF can be played');
 
   const { W, H } = compSize();
-  const e = GIF_LONG / Math.max(W, H);
-  const ow = Math.round(W * e), oh = Math.round(H * e);
-  const out = document.createElement('canvas');
-  out.width = ow;
-  out.height = oh;
-  const octx = out.getContext('2d', { willReadFrequently: true });
-  const enc = libs.GIFEncoder();
-  const n = player.count;
-  const rect = slotRects(W, H)[gi];
-  // Everything that stands still is drawn once: the other images below, the texts on top.
-  const layer = (draw) => {
-    const c = document.createElement('canvas');
-    c.width = ow;
-    c.height = oh;
-    const ctx = c.getContext('2d', { willReadFrequently: true });
+  const e = longSide / Math.max(W, H);
+  const size = (v) => (even ? Math.max(2, Math.round(v * e / 2) * 2) : Math.max(1, Math.round(v * e)));
+  const ow = size(W), oh = size(H);
+  const rects = slotRects(W, H);
+  const newCanvas = () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = ow;
+    canvas.height = oh;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
     ctx.setTransform(ow / W, 0, 0, oh / H, 0, 0);
-    draw(ctx);
-    return c;
+    return { canvas, ctx };
   };
-  const below = layer((ctx) => {
-    ctx.fillStyle = '#000';
-    ctx.fillRect(0, 0, W, H);
-    slotRects(W, H).forEach((r, i) => {
-      const im = state.slots[i].img;
-      if (im && i !== gi) clipToSlot(ctx, r, () => drawSlotImage(ctx, im, im.preview, r));
-    });
+  // Everything that stands still is drawn once: the other images below, the texts on top.
+  const below = newCanvas();
+  below.ctx.fillStyle = '#000';
+  below.ctx.fillRect(0, 0, W, H);
+  state.slots.forEach(({ img }, i) => {
+    if (img && !clips[i]) clipToSlot(below.ctx, rects[i], () => drawSlotImage(below.ctx, img, img.preview, rects[i]));
   });
   const visible = state.texts.filter((t) => t.visible);
-  const above = visible.length ? layer((ctx) => visible.forEach((t) => drawText(ctx, t, W, H))) : null;
+  const above = visible.length ? newCanvas() : null;
+  visible.forEach((t) => drawText(above.ctx, t, W, H));
 
-  for (let i = 0; i < n; i++) {
+  const out = newCanvas();
+  const plain = (canvas) => {
+    out.ctx.save();
+    out.ctx.setTransform(1, 0, 0, 1, 0, 0);
+    out.ctx.drawImage(canvas, 0, 0);
+    out.ctx.restore();
+  };
+  const draw = (t) => {
+    plain(below.canvas);
+    clips.forEach((clip, i) => {
+      if (clip) clipToSlot(out.ctx, rects[i], () => drawSlotImage(out.ctx, state.slots[i].img, clip.at(t), rects[i]));
+    });
+    if (above) plain(above.canvas);
+  };
+  return { libs, clips: moving, duration: Math.max(...moving.map((c) => c.duration)), out, ow, oh, draw };
+}
+
+async function exportGif() {
+  const m = await makeMovie(GIF_LONG, false);
+  // A new frame whenever any GIF changes. With several GIFs, changes that come close
+  // together share a frame (at most 25 per second), which keeps the file reasonable.
+  const gap = m.clips.length > 1 ? 40 : 0;
+  const times = [];
+  for (const t of [...new Set(m.clips.flatMap((c) => c.changes(m.duration)))].sort((a, b) => a - b)) {
+    if (!times.length || t - times[times.length - 1] >= gap) times.push(t);
+  }
+  const enc = m.libs.GIFEncoder();
+  for (let i = 0; i < times.length; i++) {
     if (progress.cancelled) throw new CancelledError();
-    const frame = player.next();
-    if (!frame) break;
-    octx.setTransform(1, 0, 0, 1, 0, 0);
-    octx.drawImage(below, 0, 0);
-    octx.setTransform(ow / W, 0, 0, oh / H, 0, 0);
-    clipToSlot(octx, rect, () => drawSlotImage(octx, img, frame.canvas, rect));
-    octx.setTransform(1, 0, 0, 1, 0, 0);
-    if (above) octx.drawImage(above, 0, 0);
-    const data = octx.getImageData(0, 0, ow, oh).data;
-    const palette = libs.quantize(data, 256);
-    const indexed = libs.applyPalette(data, palette);
-    enc.writeFrame(indexed, ow, oh, { palette, delay: frame.delayMs });
-    progress.update((i + 1) / n, `Frame ${i + 1} of ${n}`);
+    const end = i + 1 < times.length ? times[i + 1] : m.duration;
+    // with shared frames, show the state at the end of the gap so that no change is late
+    m.draw(gap ? Math.min(times[i] + gap / 2, end - 1) : times[i]);
+    const data = m.out.ctx.getImageData(0, 0, m.ow, m.oh).data;
+    const palette = m.libs.quantize(data, 256);
+    enc.writeFrame(m.libs.applyPalette(data, palette), m.ow, m.oh, { palette, delay: Math.max(20, end - times[i]) });
+    progress.update((i + 1) / times.length, `Frame ${i + 1} of ${times.length}`);
     await sleep(0);
   }
   if (progress.cancelled) throw new CancelledError();
   enc.finish();
   return new Blob([enc.bytes()], { type: 'image/gif' });
+}
+
+async function exportMp4() {
+  const m = await makeMovie(VIDEO_LONG, true);
+  // A video doesn't loop by itself everywhere: repeat short GIFs until it is a few seconds long.
+  const length = m.duration * Math.max(1, Math.ceil(VIDEO_MIN_MS / m.duration));
+  const frames = Math.max(1, Math.round(length * VIDEO_FPS / 1000));
+  return encodeMp4({
+    canvas: m.out.canvas, frames, fps: VIDEO_FPS,
+    draw: (i) => m.draw(i * 1000 / VIDEO_FPS),
+    onFrame: (i) => {
+      if (progress.cancelled) throw new CancelledError();
+      progress.update((i + 1) / frames, `Frame ${i + 1} of ${frames}`);
+    },
+  });
 }
 
 let exporting = false;
@@ -2249,8 +2312,7 @@ async function doExport(mode) {
   }
   exporting = true;
   try {
-    const wantGif = hasGif();
-    let ext = wantGif ? 'gif' : 'jpg';
+    let ext = exportType();
     let name = timestampName(ext);
     let handle = null;
     let dir = null;
@@ -2266,9 +2328,7 @@ async function doExport(mode) {
         try {
           handle = await window.showSaveFilePicker({
             suggestedName: name,
-            types: [wantGif
-              ? { description: 'GIF image', accept: { 'image/gif': ['.gif'] } }
-              : { description: 'JPEG image', accept: { 'image/jpeg': ['.jpg', '.jpeg'] } }],
+            types: [{ description: `${FILE_TYPES[ext].name} ${ext === 'mp4' ? 'video' : 'image'}`, accept: { [FILE_TYPES[ext].mime]: FILE_TYPES[ext].ext } }],
           });
         } catch (err) {
           if (err && err.name === 'AbortError') return;
@@ -2293,28 +2353,35 @@ async function doExport(mode) {
       }
     }
 
-    let blob;
-    if (wantGif) {
-      progress.show();
+    let blob = null;
+    const wanted = ext;
+    if (ext === 'mp4' || ext === 'gif') {
       holdPreviews++;
       try {
-        blob = await exportGif();
-      } catch (err) {
-        progress.hide();
-        if (err instanceof CancelledError) { toast('Export cancelled'); return; }
-        console.warn('GIF export failed', err);
-        toast(MSG.gifUnavailable, true);
-        await sleep(400);
-        blob = await exportJpeg();
-        ext = 'jpg';
-        name = name.replace(/\.gif$/i, '.jpg');
-        if (handle) handle = null; // the picked file expects a GIF
+        // If a type can't be made on this device, take the next best one.
+        for (const type of ext === 'mp4' ? ['mp4', 'gif'] : ['gif']) {
+          progress.show(type === 'mp4' ? 'Creating video…' : 'Creating GIF…');
+          try {
+            blob = await (type === 'mp4' ? exportMp4() : exportGif());
+            ext = type;
+            break;
+          } catch (err) {
+            if (err instanceof CancelledError) { toast('Export cancelled'); return; }
+            console.warn(type, 'export failed', err);
+          }
+        }
       } finally {
         holdPreviews--;
+        progress.hide();
       }
-      progress.hide();
-    } else {
-      blob = await exportJpeg();
+      if (!blob) ext = 'jpg';
+    }
+    if (!blob) blob = await exportStill(FILE_TYPES[ext].mime);
+    if (ext !== wanted) {
+      toast(`${FILE_TYPES[wanted].name} export is unavailable on this device. Saved as ${FILE_TYPES[ext].name} instead.`, true);
+      name = name.replace(/\.\w+$/, '.' + ext);
+      handle = null; // the picked file expects another type
+      await sleep(1500);
     }
     if (dir) {
       try {
@@ -2378,7 +2445,7 @@ async function saveViaBridge(blob, name) {
 async function deliver(blob, name, handle) {
   if (NATIVE) {
     await saveViaBridge(blob, name);
-    toast('Saved to Pictures/Collage');
+    toast(blob.type.startsWith('video/') ? 'Saved to Movies/Collage' : 'Saved to Pictures/Collage');
     return;
   }
   if (handle) {
@@ -2663,6 +2730,14 @@ $('btnQuickSave').addEventListener('click', () => doExport('quick'));
 $('btnQuickSave2').addEventListener('click', () => doExport('quick'));
 $('btnSaveAs').addEventListener('click', () => doExport('saveas'));
 
+document.querySelectorAll('#formatSeg .seg-btn').forEach((b) => {
+  if (b.dataset.format === 'mp4') b.hidden = !videoSupported;
+  b.addEventListener('click', () => {
+    state.exportFormat = b.dataset.format;
+    saveSetting('exportFormat', state.exportFormat);
+    syncUI();
+  });
+});
 document.querySelectorAll('#qualitySeg .seg-btn').forEach((b) => b.addEventListener('click', () => {
   exportSize = Number(b.dataset.size);
   saveSetting('jpegLong', exportSize);
@@ -2917,13 +2992,21 @@ function syncUI() {
   syncCollections();
 
   // Export
-  const gif = hasGif();
-  $('exportHint').textContent = gif ? 'Export as GIF' : 'Export as JPEG';
-  $('exportDetail').textContent = gif
-    ? `Animated GIF, ${GIF_LONG} px on the long side. The first GIF sets the animation; other images are still.`
-    : (exportSize > JPEG_LONG
-      ? `JPEG, up to ${exportSize} px on the long side. The size follows the detail in your images, so small images give a smaller file.`
-      : `JPEG, ${JPEG_LONG} px on the long side.`);
+  const type = exportType();
+  const moving = hasGif();
+  const px = exportSize > JPEG_LONG
+    ? `up to ${exportSize} px on the long side. The size follows the detail in your images, so small images give a smaller file.`
+    : `${JPEG_LONG} px on the long side.`;
+  $('exportHint').textContent = 'Export as ' + FILE_TYPES[type].name;
+  $('exportDetail').textContent = {
+    jpg: `JPEG, ${px}`,
+    png: `PNG, ${px} No quality loss, but a much larger file than JPEG.`,
+    gif: `Animated GIF, ${GIF_LONG} px on the long side. All GIFs in the collage move, and shorter ones repeat.`,
+    mp4: `MP4 video without sound, ${VIDEO_LONG} px on the long side. Better colors and usually a much smaller file than GIF. Short GIFs are repeated to at least ${VIDEO_MIN_MS / 1000} seconds.`,
+  }[type] + (moving && (type === 'jpg' || type === 'png') ? ' The GIFs are saved as still pictures.' : '')
+    + (!moving && (state.exportFormat === 'gif' || state.exportFormat === 'mp4') ? ' GIF and MP4 are used when the collage contains a moving GIF.' : '');
+  document.querySelectorAll('#formatSeg .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.format === state.exportFormat));
+  $('qualityBox').hidden = type === 'gif' || type === 'mp4';
   document.querySelectorAll('#qualitySeg .seg-btn').forEach((b) => b.classList.toggle('active', Number(b.dataset.size) === exportSize));
   $('saveFolderName').textContent = saveDir ? `Quick Save saves to “${saveDir.name}”.` : 'Quick Save saves to your Downloads folder.';
   $('btnSaveFolder').textContent = saveDir ? 'Change folder' : 'Choose save folder';
@@ -3100,4 +3183,4 @@ restoreAll().catch((err) => {
 loadGifLibs().catch(() => {});
 
 // exposed for automated testing
-window.__collage = { state, history, session, loadedImgs, saveSession, commitNow, renderCollage, drawComposition, compSize, exportJpeg, exportGif, loadImageFile, syncUI, layoutStage };
+window.__collage = { state, history, session, loadedImgs, saveSession, commitNow, renderCollage, drawComposition, compSize, exportStill, exportGif, exportMp4, loadImageFile, syncUI, layoutStage };

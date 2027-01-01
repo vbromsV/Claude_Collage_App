@@ -187,17 +187,27 @@
           <!-- EXPORT -->
           <div class="panel" data-panel="export">
             <p class="export-hint" id="exportHint">Export as JPEG</p>
+            <div class="field-label">File type</div>
+            <div class="row seg" id="formatSeg">
+              <button class="seg-btn" data-format="auto">Auto</button>
+              <button class="seg-btn" data-format="jpg">JPEG</button>
+              <button class="seg-btn" data-format="png">PNG</button>
+              <button class="seg-btn" data-format="gif">GIF</button>
+              <button class="seg-btn" data-format="mp4">MP4</button>
+            </div>
+            <p class="hint" id="exportDetail"></p>
             <div class="row">
               <button class="btn primary" id="btnQuickSave2">Quick Save</button>
               <button class="btn" id="btnSaveAs">Save As…</button>
             </div>
             <button class="btn wide" id="btnCopy">Copy collage</button>
-            <div class="field-label" style="margin-top:14px">JPEG quality</div>
+            <div id="qualityBox">
+            <div class="field-label" style="margin-top:14px">Image quality</div>
             <div class="row seg" id="qualitySeg">
               <button class="seg-btn" data-size="2048">Standard</button>
               <button class="seg-btn" data-size="4096">High</button>
             </div>
-            <p class="hint" id="exportDetail"></p>
+            </div>
             <div id="saveFolderBox" hidden>
               <div class="field-label" style="margin-top:14px">Save folder</div>
               <div class="row">
@@ -266,9 +276,9 @@
             <h3>GIFs</h3>
             <ul>
               <li>In the editor a GIF shows its first frame as a still picture.</li>
-              <li>If the collage contains a GIF, it is exported as an animated GIF. Otherwise it is exported as JPEG.</li>
-              <li>The first GIF in the collage (left/top first) sets the animation: its frames and timing are used.</li>
-              <li>Other images, including any other GIFs, appear as still pictures in the exported GIF.</li>
+              <li>In the saved file, all GIFs in the collage move, each at its own speed. The longest one sets the length and shorter ones repeat.</li>
+              <li>Choose the file type in the Export tab. <b>Auto</b> saves a GIF if something moves, otherwise a JPEG.</li>
+              <li><b>MP4</b> is a video without sound, with better colors and usually a much smaller file than a GIF.</li>
               <li>GIFs are exported at 720 px on the long side and up to 256 colors per frame, so they stay a reasonable size. JPEGs are exported at 2048 px, or up to 4096 px with High quality (Export tab).</li>
             </ul>
 
@@ -279,7 +289,7 @@
             </label>
 
             <h3>Privacy</h3>
-            <p>In the Android app, saved collages go to <b>Pictures/Collage</b> and show up in Google Photos.</p>
+            <p>In the Android app, saved collages go to <b>Pictures/Collage</b> (videos to <b>Movies/Collage</b>) and show up in Google Photos.</p>
             <p>Everything happens on your device. Your images are never uploaded anywhere. The collage and collections are kept inside the app until you remove them. The app works offline once it has been opened.</p>
             <p class="version">Version <span id="appVersion"></span></p>
           </div>

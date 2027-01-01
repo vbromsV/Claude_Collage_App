@@ -1,6 +1,6 @@
 # Collage
 
-En mobilapp (PWA) för att göra kollage av 2–3 bilder (JPG, PNG, WEBP, GIF) med text, och spara som JPEG eller animerad GIF. Allt sker i telefonen – inga bilder laddas upp.
+En mobilapp (PWA) för att göra kollage av 2–3 bilder (JPG, PNG, WEBP, GIF) med text, och spara som JPEG, PNG, animerad GIF eller MP4. Allt sker i telefonen – inga bilder laddas upp.
 
 ## Android-appen (APK)
 
@@ -41,6 +41,7 @@ Appen hämtar hela den nya versionen i bakgrunden och visar knappen *New version
 - `js/store.js` – lagring i appen (kollektioner och pågående kollage)
 - `js/heic.js` – läsa HEIC-bilder
 - `js/gif.js` – läsa/skapa GIF
+- `js/video.js` – skapa MP4 (webbläsarens egen videokodare + `lib/mp4-muxer.mjs`, MIT-licens)
 - `lib/` – GIF-bibliotek (gifenc, omggif – MIT-licens)
 - `sw.js`, `manifest.webmanifest`, `icons/` – gör appen installerbar och offline
 
