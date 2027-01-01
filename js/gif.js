@@ -106,6 +106,13 @@ export class GifClip {
     return this.player.canvas;
   }
 
+  /** Milliseconds from time t until the picture changes. */
+  untilChange(t) {
+    const local = t % this.duration;
+    const next = this.starts.find((s) => s > local);
+    return (next === undefined ? this.duration : next) - local;
+  }
+
   /** Every moment before `end` when this GIF changes picture. */
   changes(end) {
     const out = [];

@@ -5,7 +5,7 @@ import { looksLikeHeic, decodeHeicToCanvas } from './heic.js';
 import * as folders from './folders.js';
 import { initDesktop } from './desktop.js';
 
-const APP_VERSION = '3.1.0';
+const APP_VERSION = '3.2.0';
 
 /* ============================================================
    Constants
@@ -270,6 +270,8 @@ function unloadImg(img) {
   if (img.preview) { img.preview.width = 0; img.preview.height = 0; }
   img.preview = null;
   img.gifBuffer = null;
+  img.clip = null;
+  img.live = null;
 }
 
 function trimLoaded() {
@@ -594,7 +596,7 @@ function drawComposition(ctx, W, H, opts = {}) {
       ctx.fillRect(r.x, r.y, r.w, r.h);
     }
     if (slot.img && slot.img.preview) {
-      drawSlotImage(ctx, slot.img, slot.img.preview, r);
+      drawSlotImage(ctx, slot.img, slot.img.live || slot.img.preview, r);
     } else if (opts.preview) {
       drawPlaceholder(ctx, r, unit, !!slot.img);
     }
@@ -713,10 +715,83 @@ function renderNow() {
 
 function requestRender() {
   scheduleCommit();
+  startPlayback();
   if (renderQueued) return;
   renderQueued = true;
   requestAnimationFrame(renderNow);
 }
+
+/* ---------- moving GIFs in the editor ----------
+   img.clip plays the GIF, img.live is the canvas with its present frame. All GIFs follow one
+   clock that starts at 0 together, just like in the exported file. */
+const playback = { on: loadSetting('playGifs', true), timer: 0, clock: 0, last: 0, key: '', libs: null, holdUntil: 0 };
+
+/** The GIFs in the collage that can move, with their clips created. */
+function movingImages() {
+  const imgs = [...new Set(state.slots.map((sl) => sl.img))].filter((img) => isMoving(img) && img.preview && img.gifBuffer && img.clip !== false);
+  if (!imgs.length) return imgs;
+  if (!playback.libs) {
+    loadGifLibs().then((libs) => { playback.libs = libs; startPlayback(); }).catch(() => {});
+    return [];
+  }
+  return imgs.filter((img) => {
+    if (img.clip) return true;
+    try {
+      const clip = new GifClip(playback.libs, img.gifBuffer);
+      img.clip = clip.player.count > 1 && clip.player.width === img.natW && clip.player.height === img.natH ? clip : false;
+    } catch (err) {
+      console.warn('this GIF is shown as a still picture', img.name, err);
+      img.clip = false;
+    }
+    return !!img.clip;
+  });
+}
+
+function startPlayback() {
+  if (!playback.timer && playback.on && hasGif() && document.visibilityState === 'visible') {
+    playback.last = performance.now();
+    playback.timer = setTimeout(playTick, 0);
+  }
+}
+
+function playTick() {
+  playback.timer = 0;
+  if (!playback.on || document.visibilityState !== 'visible') return;
+  const imgs = movingImages();
+  if (!imgs.length) return; // started again by the next change in the collage
+  const now = performance.now();
+  // A slow device plays slower instead of falling further and further behind.
+  const passed = Math.min(200, now - playback.last);
+  playback.last = now;
+  // Stand still while the user moves something, a dialog is open or an export is running.
+  if (gesture || now < playback.holdUntil || holdPreviews || exporting || !$('modal').hidden || !$('progress').hidden) {
+    playback.timer = setTimeout(playTick, 120);
+    return;
+  }
+  const key = imgs.map((img) => objectId(img.clip)).join();
+  playback.clock = key === playback.key ? playback.clock + passed : 0;
+  playback.key = key;
+  let changed = false;
+  for (const img of imgs) {
+    const before = img.live ? img.clip.player.index : -1;
+    img.live = img.clip.at(playback.clock);
+    if (img.clip.player.index !== before) changed = true;
+  }
+  if (changed) renderNow();
+  const wait = Math.min(...imgs.map((img) => img.clip.untilChange(playback.clock)));
+  playback.timer = setTimeout(playTick, Math.max(4, wait - (performance.now() - now)));
+}
+
+function togglePlayback() {
+  if (!hasGif()) return;
+  playback.on = !playback.on;
+  saveSetting('playGifs', playback.on);
+  clearTimeout(playback.timer);
+  playback.timer = 0;
+  startPlayback();
+  syncUI();
+}
+document.addEventListener('visibilitychange', () => startPlayback());
 
 new ResizeObserver(() => layoutStage()).observe($('canvasArea'));
 window.addEventListener('orientationchange', () => setTimeout(layoutStage, 200));
@@ -1063,6 +1138,7 @@ function handleTap(target) {
 // Mouse wheel zoom (optional for devices with a mouse)
 stage.addEventListener('wheel', (e) => {
   e.preventDefault();
+  playback.holdUntil = performance.now() + 300;
   const p = toLogical(e);
   let dy = e.deltaY;
   if (e.deltaMode === 1) dy *= 33; // lines -> pixels
@@ -2135,7 +2211,7 @@ async function renderCollage(maxLong = JPEG_LONG) {
           console.warn('original not available, using the preview', v.name, err);
         }
       }
-      clipToSlot(ctx, rects[i], () => drawSlotImage(ctx, v, dec ? dec.source : v.preview, rects[i]));
+      clipToSlot(ctx, rects[i], () => drawSlotImage(ctx, v, dec ? dec.source : (v.live || v.preview), rects[i]));
       if (dec) dec.release();
     }
     for (const t of texts) if (t.visible) drawText(ctx, t, W, H);
@@ -2609,6 +2685,7 @@ $('btnFlipBar').addEventListener('click', () => $('btnFlip').click());
 $('btnBack').addEventListener('click', backShuffle);
 $('btnUndo').addEventListener('click', undo);
 $('btnRedo').addEventListener('click', redo);
+$('btnPlay').addEventListener('click', togglePlayback);
 $('btnResetAll').addEventListener('click', askResetEverything);
 $('rotSlider').addEventListener('input', (e) => {
   const s = state.slots[selectedSlotIndex()];
@@ -2988,6 +3065,12 @@ function syncUI() {
   document.querySelectorAll('#ratioChips .chip').forEach((b) => b.classList.toggle('active', b.dataset.ratio === state.ratio));
   $('freeFields').hidden = state.ratio !== 'free';
 
+  $('btnPlay').hidden = !hasGif();
+  $('btnPlay').classList.toggle('playing', playback.on);
+  $('btnPlay').setAttribute('aria-label', playback.on ? 'Pause GIFs' : 'Play GIFs');
+  $('btnPlay').title = playback.on ? 'Pause GIFs' : 'Play GIFs';
+  startPlayback();
+
   // Collections
   syncCollections();
 
@@ -3003,7 +3086,7 @@ function syncUI() {
     png: `PNG, ${px} No quality loss, but a much larger file than JPEG.`,
     gif: `Animated GIF, ${GIF_LONG} px on the long side. All GIFs in the collage move, and shorter ones repeat.`,
     mp4: `MP4 video without sound, ${VIDEO_LONG} px on the long side. Better colors and usually a much smaller file than GIF. Short GIFs are repeated to at least ${VIDEO_MIN_MS / 1000} seconds.`,
-  }[type] + (moving && (type === 'jpg' || type === 'png') ? ' The GIFs are saved as still pictures.' : '')
+  }[type] + (moving && (type === 'jpg' || type === 'png') ? ' The GIFs are saved as still pictures, with the frame you see now. Pause to choose one.' : '')
     + (!moving && (state.exportFormat === 'gif' || state.exportFormat === 'mp4') ? ' GIF and MP4 are used when the collage contains a moving GIF.' : '');
   document.querySelectorAll('#formatSeg .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.format === state.exportFormat));
   $('qualityBox').hidden = type === 'gif' || type === 'mp4';
@@ -3144,6 +3227,7 @@ initDesktop({
   },
   undo,
   redo,
+  togglePlayback,
   backShuffle,
   toggleLock,
   copyCollage,
@@ -3183,4 +3267,4 @@ restoreAll().catch((err) => {
 loadGifLibs().catch(() => {});
 
 // exposed for automated testing
-window.__collage = { state, history, session, loadedImgs, saveSession, commitNow, renderCollage, drawComposition, compSize, exportStill, exportGif, exportMp4, loadImageFile, syncUI, layoutStage };
+window.__collage = { state, playback, history, session, loadedImgs, saveSession, commitNow, renderCollage, drawComposition, compSize, exportStill, exportGif, exportMp4, loadImageFile, syncUI, layoutStage };

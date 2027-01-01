@@ -54,6 +54,7 @@ export function initDesktop(api) {
         e.preventDefault();
         if (e.shiftKey) api.randomizeAll(); else api.randomizeSelected(slotIdx);
         return;
+      case 'p': case 'P': e.preventDefault(); api.togglePlayback(); return;
       case 'b': case 'B': e.preventDefault(); api.backShuffle(); return;
       case 'l': case 'L':
         if (state.slots[slotIdx].collection.length) { e.preventDefault(); api.toggleLock(slotIdx); }

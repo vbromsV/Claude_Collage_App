@@ -142,6 +142,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .icon-btn svg { width: 24px; height: 24px; fill: var(--text); }
 .icon-btn:active { background: var(--surface-2); }
+.play-btn.playing .i-play, .play-btn:not(.playing) .i-pause { display: none; }
 .icon-btn:disabled { opacity: .3; pointer-events: none; }
 
 /* ---------- bottom sheet ---------- */

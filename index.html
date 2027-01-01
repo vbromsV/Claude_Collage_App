@@ -20,6 +20,10 @@
     <header class="topbar">
       <h1 class="app-name">Collage</h1>
       <div class="topbar-actions">
+        <button class="icon-btn play-btn" id="btnPlay" aria-label="Pause GIFs" title="Pause GIFs" hidden>
+          <svg class="i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+          <svg class="i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
+        </button>
         <button class="icon-btn" id="btnUndo" aria-label="Undo" title="Undo" disabled>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.5 8c-2.65 0-5.05 1-6.9 2.6L2 7v9h9l-3.62-3.62A8 8 0 0 1 20.1 16l2.37-.78A10.5 10.5 0 0 0 12.5 8z"/></svg>
         </button>
@@ -257,6 +261,7 @@
                 <tr><td><kbd>R</kbd></td><td>Randomize selected slot</td></tr>
                 <tr><td><kbd>Space</kbd> or <kbd>Shift</kbd>+<kbd>R</kbd></td><td>Randomize all</td></tr>
                 <tr><td><kbd>B</kbd></td><td>Back to the previous shuffle</td></tr>
+                <tr><td><kbd>P</kbd></td><td>Play / pause GIFs</td></tr>
                 <tr><td><kbd>L</kbd></td><td>Lock slot (Randomize all skips it)</td></tr>
                 <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>Undo / redo</td></tr>
                 <tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>Ctrl</kbd>+<kbd>V</kbd></td><td>Copy collage / paste image</td></tr>
@@ -275,7 +280,7 @@
 
             <h3>GIFs</h3>
             <ul>
-              <li>In the editor a GIF shows its first frame as a still picture.</li>
+              <li>GIFs move in the editor. Use the play/pause button at the top to stop them, for example to save battery. They stand still while you drag or zoom.</li>
               <li>In the saved file, all GIFs in the collage move, each at its own speed. The longest one sets the length and shorter ones repeat.</li>
               <li>Choose the file type in the Export tab. <b>Auto</b> saves a GIF if something moves, otherwise a JPEG.</li>
               <li><b>MP4</b> is a video without sound, with better colors and usually a much smaller file than a GIF.</li>
